@@ -1,0 +1,32 @@
+html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; user-select: none; }
+#viewport { position: absolute; inset: 0; max-width: 100px; display: flex; align-items: center; justify-content: flex-start; overflow: hidden; }
+body[data-side="left"] #viewport { justify-content: flex-end; }
+#label { position: relative; min-width: 0; max-width: 100%; }
+#name {
+  display: block; box-sizing: border-box; min-width: 0; max-width: 100%; padding: 0 2px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 700 12px/1.4 "Malgun Gothic", "Segoe UI", system-ui, sans-serif;
+  color: #e4edf7;
+  text-shadow: -1px -1px 0 rgba(0,0,0,.75), 1px -1px 0 rgba(0,0,0,.75),
+    -1px 1px 0 rgba(0,0,0,.75), 1px 1px 0 rgba(0,0,0,.75), 0 0 4px rgba(0,0,0,.6);
+}
+#progress {
+  position: absolute; inset-inline: 2px; top: calc(100% + 2px); height: 1px;
+  background: rgba(255,255,255,.17);
+}
+#progress span {
+  display: block; height: 100%; width: 100%; background: #fff;
+  box-shadow: 0 0 3px rgba(255,255,255,.9);
+  transform: scaleX(var(--progress, 0)); transform-origin: left center;
+  transition: transform .22s ease-out;
+}
+body.active #name {
+  color: var(--aura-color);
+  text-shadow: none;
+  filter: var(--aura-filter);
+  animation: var(--aura-animation);
+}
+@media (prefers-reduced-motion: reduce) {
+  body.active #name { animation: none; }
+  #progress span { transition: none; }
+}

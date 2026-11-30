@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'">
+<title>목표 설정</title>
+<link rel="stylesheet" href="shared/update.css">
+<link rel="stylesheet" href="scenario-settings.css">
+<script src="search-picker.js" defer></script>
+<script src="scenario-goal.js" defer></script>
+</head>
+<body>
+<main id="card">
+  <h1>목표 설정 · 아이템 비축</h1>
+  <form id="goal-form">
+    <div id="goal-fields">
+      <p class="muted">계정창고·내 창고·인벤토리의 합계 재고를 기준으로 합니다.</p>
+      <div class="fields">
+        <label for="item">아이템 유형</label>
+        <div id="item-picker" class="search-picker">
+          <input id="item" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false"
+            aria-controls="item-results" placeholder="아이템 이름 검색" autocomplete="off" spellcheck="false" required disabled>
+          <button id="item-toggle" class="search-toggle" type="button" tabindex="-1" aria-label="아이템 유형 목록" disabled></button>
+          <div id="item-popup" class="search-popup" hidden>
+            <div id="item-results" class="search-results" role="listbox" aria-label="아이템 유형 검색 결과"></div>
+            <p id="item-empty" class="muted search-empty" role="status" hidden>검색 결과가 없습니다.</p>
+          </div>
+        </div>
+        <label for="quantity">목표 수량</label>
+        <input id="quantity" type="number" min="1" step="1" required>
+      </div>
+      <fieldset id="materials">
+        <legend>재료가 부족할 때</legend>
+        <div id="options"></div>
+      </fieldset>
+      <p class="muted" id="material-note">보유 재료를 먼저 쓰고, 선택한 부족분만 채집·가공합니다.</p>
+    </div>
+    <div id="row">
+      <span id="status" class="grow" role="status"></span>
+      <button id="cancel" type="button" class="ghost">취소</button>
+      <button id="save" type="submit" class="primary green">목표 적용</button>
+    </div>
+  </form>
+</main>
+</body>
+</html>

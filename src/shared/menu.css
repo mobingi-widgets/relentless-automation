@@ -1,0 +1,94 @@
+/* The custom context menu (ctxmenu.js) - the tooltip's look (tip.html), one step larger. */
+* { box-sizing: border-box; }
+html, body { margin: 0; background: transparent; overflow: hidden; }
+body { font: 700 12px/1.35 "Malgun Gothic", "Segoe UI", system-ui, sans-serif; color: #e7e3da; user-select: none; }
+/* around it: room for the whole shadow (cardwin.js MENU_MARGIN; a press there closes the menu - menu.js) */
+#menu {
+  position: absolute; left: 20px; top: 16px; width: calc(100% - 40px); padding: 4px; border-radius: 10px;
+  background: rgba(14, 17, 22, .96); border: 1px solid rgba(255,255,255,.16); box-shadow: 0 6px 18px rgba(0,0,0,.5);
+}
+.row {
+  display: flex; align-items: center; gap: 8px; min-height: 24px; padding: 2px 8px; border-radius: 6px; cursor: pointer;
+}
+.row:hover { background: rgba(255,255,255,.09); }
+.row.info { cursor: default; min-height: 19px; font-weight: 400; font-size: 11px; color: #9aa0ad; }
+.row.info:hover { background: none; }
+.row.info.warn { color: #ff8a7e; }
+.row.title { cursor: default; color: #fff; font-size: 11.5px; }
+.row.title:hover { background: none; }
+.row.disabled { opacity: .45; cursor: default; }
+.row.disabled:hover { background: none; }
+.label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* a picture before a line's label (item.icon - the wing on what spends 정령의 날개): the text's colour, greyed with it */
+.row > svg.lead { flex: none; width: 14px; height: 14px; margin-right: -2px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.value { flex: none; color: #9aa0ad; font-weight: 400; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.badge { flex: none; padding: 0 6px; border-radius: 8px; font-size: 10.5px; line-height: 16px; background: #17a88a; color: #fff; }
+.badge.warn { background: #d8493d; }
+.badge.dot { width: 8px; height: 8px; padding: 0; border-radius: 50%; background: #4fd68f; }
+.sep { height: 1px; margin: 4px 6px; background: rgba(255,255,255,.12); }
+/* a switch at the end of the line */
+.sw { flex: none; width: 26px; height: 14px; border-radius: 7px; background: rgba(255,255,255,.18); position: relative; }
+.sw::after { content: ''; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: #cfd3da; transition: left .12s; }
+.sw.on { background: #17a88a; }
+.sw.on::after { left: 14px; background: #fff; }
+/* one-line choices instead of a submenu */
+.seg { flex: none; display: flex; border-radius: 6px; overflow: hidden; border: 1px solid rgba(255,255,255,.16); }
+.seg span { padding: 0 7px; line-height: 18px; font-size: 11px; color: #cfd3da; cursor: pointer; border-left: 1px solid rgba(255,255,255,.12); }
+.seg span:first-child { border-left: 0; }
+.seg span:hover { background: rgba(255,255,255,.12); }
+.seg span.on { background: #17a88a; color: #fff; }
+.row.seg-row { cursor: default; }
+.row.seg-row:hover { background: none; }
+/* the title's state on the right: a dot (ok / bad / idle) and how long ago */
+.title .value { color: #9aa0ad; }
+.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; background: #4fd68f; }
+.dot.bad { background: #ff6b5e; }
+.dot.idle { background: #6b717d; }
+/* pictures instead of words: where the toast goes (a small screen), the three text sizes */
+.seg span.pos { width: 24px; padding: 0; position: relative; }
+.seg span.pos::before { content: ''; position: absolute; left: 4px; right: 4px; top: 2px; bottom: 2px; border: 1px solid currentColor; border-radius: 2px; opacity: .45; }
+.seg span.pos i { position: absolute; left: 6px; right: 6px; height: 3px; border-radius: 1px; background: currentColor; }
+.seg span.pos.top i { top: 4px; }
+.seg span.pos.center i { top: 8px; }
+.seg span.pos.bottom i { top: 12px; }
+/* one line with its own buttons (업데이트: state · check now · auto switch) */
+/* stepper (배율 · 글자 %): [−] value [+], the value as wide as '150%' so the buttons stay put */
+.row.stepper { cursor: default; }
+.row.stepper:hover { background: none; }
+.stepper { flex: none; display: flex; align-items: center; gap: 2px; }
+.step-v { min-width: 38px; text-align: center; font-size: 11px; color: #cfd3da; font-variant-numeric: tabular-nums; }
+.stepper .icon-btn.disabled:hover { background: none; }
+.row.still { cursor: default; }
+.row.still:hover { background: none; }
+.icon-btn {
+  flex: none; min-width: 20px; height: 18px; border-radius: 5px; display: flex; align-items: center; justify-content: center;
+  color: #cfd3da; font-size: 12px; border: 1px solid rgba(255,255,255,.16); cursor: pointer;
+  white-space: nowrap; padding: 0 1px;       /* a word on it (철회) stays one line; a glyph keeps 20 px */
+}
+.icon-btn:hover { background: rgba(255,255,255,.12); }
+.icon-btn.disabled { opacity: .45; cursor: default; }
+.mini-sw { flex: none; display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.mini { font-size: 10.5px; color: #9aa0ad; font-weight: 400; }
+/* the bottom bar: icon buttons for what is rarely used, 종료 at the far end */
+.bar { display: flex; align-items: center; gap: 4px; padding: 4px 4px 2px; }
+.bar .ib, .bar .end { height: 24px; border-radius: 6px; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.bar .ib { flex: 0 1 28px; min-width: 22px; color: #aeb4bf; }      /* 28 wide; a little narrower only when the bar is full */
+/* 종료: its picture only, red, as wide as it was with its word (58) - set apart from the small buttons, the same
+   place to press (user 2026-11-29) */
+.bar .end { width: 58px; flex: none; color: #ef5a4a; box-shadow: inset 0 0 0 1px rgba(239,90,74,.45); }
+.bar .ib:hover { background: rgba(255,255,255,.10); color: #fff; }
+.bar .end:hover { background: rgba(239,90,74,.18); color: #ff7b6b; }
+.bar .end:active { background: rgba(239,90,74,.32); color: #ff9a8c; }
+.bar .ib.on, .bar .ib.on:hover { color: #2fc6a5; }      /* a switch that is on (부팅 시 자동 실행): the switch colour */
+.bar .disabled { opacity: .4; cursor: default; }
+.bar .disabled:hover { background: none; }
+.bar svg { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
+.bar .ib svg { width: 15px; height: 15px; stroke-width: 1.7; }
+.bar .end svg { width: 15px; height: 15px; stroke-width: 1.9; }
+.bar .grow { flex: 1; }
+#hint {
+  min-height: 16px; margin: 3px 4px 1px; padding-top: 4px; border-top: 1px solid rgba(255,255,255,.08);
+  font-weight: 400; font-size: 10.5px; color: #8a909c; white-space: normal;
+}
+#hint[hidden] { display: none; }
+.row.info .label { white-space: normal; }

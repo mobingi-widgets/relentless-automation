@@ -1,0 +1,58 @@
+/* The update window (update-ui.js): one rounded card, the overlays' dark palette, amber for
+   the update action (after Scouter Lite's update dialog), red for failures. */
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+body { font: 400 13px/1.5 "Malgun Gothic", "Segoe UI", system-ui, sans-serif; color: #e7e3da; user-select: none; }
+/* the window is as tall as the card (update.js reports it); a window capped by a short screen
+   keeps the card inside it - the notes give way and scroll, the buttons stay (1.9.2 / 1.6.2) */
+/* the margin is room for the whole shadow (cardwin.js MARGIN - the window passes the mouse there) */
+#card {
+  margin: 30px 30px 40px; padding: 16px 18px 14px; border-radius: 14px; background: #181c23;
+  border: 1px solid rgba(255,255,255,.14); box-shadow: 0 8px 28px rgba(0,0,0,.55);
+  display: flex; flex-direction: column; max-height: calc(100vh - 70px); overflow-y: auto;
+}
+#card > * { flex: none; }
+#card > #notes, #card > #warn { flex: 0 1 auto; min-height: 0; }
+#card > #warn { overflow-y: auto; }      /* the 베타 받기 card's lines: as the notes, they give way, the buttons stay */
+h1 { margin: 0 0 6px; font-size: 16px; color: #fff; }
+/* the title line moves the window (it has no frame): a drag handle, its grip at the right end -
+   as in the 차단·메모 window (1.9.2 / 1.6.2) */
+h1 { display: flex; align-items: center; -webkit-app-region: drag; }
+h1::after {
+  content: ''; flex: none; width: 15px; height: 10px; margin-left: auto;
+  background: radial-gradient(circle, rgba(255,255,255,.32) 1.2px, transparent 1.7px) 0 0 / 5px 5px;
+}
+h1.bad { color: #ff6b5e; }
+/* a pre-release on offer (베타 받기): a small mark after the title */
+.beta-mark { margin-left: 8px; padding: 0 7px; border-radius: 8px; font-size: 11px; line-height: 18px; font-weight: 700; color: #14171d; background: #f5a524; }
+/* the 베타 받기 card (beta.html) */
+#warn { margin: 0 0 12px; padding-left: 18px; color: #cfcabe; }
+#warn li { margin: 3px 0; }
+#warn b { color: #fff; }
+#body { margin: 0 0 10px; color: #cfcabe; white-space: pre-wrap; }
+#notes {
+  max-height: 130px; overflow-y: auto; margin: 0 0 12px; padding: 8px 10px; border-radius: 8px;
+  background: rgba(255,255,255,.05); font-size: 12px; white-space: pre-wrap; color: #cfcabe;
+}
+#notes::-webkit-scrollbar, #warn::-webkit-scrollbar { width: 8px; }
+#notes::-webkit-scrollbar-thumb, #warn::-webkit-scrollbar-thumb { background: rgba(255,255,255,.25); border-radius: 4px; }
+#prog { margin: 4px 0 12px; }
+.bar { height: 8px; border-radius: 4px; background: rgba(255,255,255,.10); overflow: hidden; }
+#fill { display: block; height: 100%; width: 0; background: #f5a524; border-radius: 4px; transition: width .2s; }
+#fill.busy { width: 50% !important; animation: slide 1.2s ease-in-out infinite alternate; }
+@keyframes slide { from { margin-left: 0; } to { margin-left: 50%; } }
+.nums { display: flex; justify-content: space-between; margin-top: 4px; font-size: 11.5px; color: #9aa0ad; font-variant-numeric: tabular-nums; }
+#amount { color: #e7e3da; }
+#err {
+  margin: 0 0 12px; padding: 8px 10px; border-radius: 8px; background: rgba(255,80,70,.12); border: 1px solid rgba(255,107,94,.4);
+  color: #ffb3ab; font: 11.5px/1.4 Consolas, monospace; white-space: pre-wrap; word-break: break-all; max-height: 90px; overflow-y: auto;
+}
+#row { display: flex; align-items: center; gap: 8px; }
+.grow { flex: 1; }
+button { font: inherit; padding: 6px 14px; border-radius: 8px; cursor: pointer; border: 1px solid rgba(255,255,255,.18); white-space: nowrap; }
+button.ghost { background: #262b35; color: #e7e3da; }
+button.primary { background: #f5a524; border-color: #f5a524; color: #1a1408; font-weight: 700; }
+button.primary.green { background: #17a88a; border-color: #17a88a; color: #fff; }
+button.link { background: none; border: 0; padding: 0; color: #8a909c; font-size: 11.5px; text-decoration: underline; }
+button:hover { filter: brightness(1.12); }
+button:disabled { opacity: .45; cursor: default; filter: none; }

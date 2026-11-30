@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>극악무도한 자동화</title>
+<link rel="stylesheet" href="aura.css">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="shared/lock.css">
+</head>
+<body>
+<main id="root">
+  <button id="switch" type="button" aria-label="극악무도한 자동화" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path transform="translate(24 0) scale(-1 1)" d="M20 10a8 8 0 0 0-13.7-4.1L4 8m0-4v4h4m-4 6a8 8 0 0 0 13.7 4.1L20 16m-4 0h4v4"/>
+    </svg>
+  </button>
+</main>
+<template id="lock-help" hidden></template>
+<script src="shared/hitrects.js"></script>
+<script src="shared/lock-ui.js" data-bound="#switch" data-small="#switch" data-bubble="#lock-help"></script>
+<script src="widget.js"></script>
+</body>
+</html>

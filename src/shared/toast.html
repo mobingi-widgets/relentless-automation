@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>알림</title>
+<style>
+  /* Same look as the game's own toast (user's reference 2026-11-27): a dark slate
+     pill, plain white text centred, no icon, no outline. Importance shows only as a
+     small dot in front - none for info, yellow for warn, red for action. A click closes a toast (no ×,
+     user 2026-11-27); the pointer shows it once the toast takes the mouse (toast.js, after its grace). */
+  :root { --warn: #f0b13a; --action: #ef5a4a; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: transparent; overflow: hidden; }
+  body { font: 400 13.5px/1.45 "Malgun Gothic", "Segoe UI", system-ui, sans-serif; color: #fff; user-select: none; }
+  #stack { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 4px; }
+  body.bottom #stack { flex-direction: column-reverse; }
+  .toast {
+    display: flex; align-items: center; justify-content: center; gap: 7px; max-width: 100%;
+    padding: 9px 22px; border-radius: 16px;
+    background: rgba(36, 40, 50, .93);
+    box-shadow: 0 2px 10px rgba(0,0,0,.25);
+    opacity: 0; transform: translateY(-6px); transition: opacity .25s, transform .25s;
+  }
+  body.bottom .toast { transform: translateY(6px); }
+  .toast.in { opacity: 1; transform: none; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; display: none; }
+  .warn .dot { display: block; background: var(--warn); }
+  .action .dot { display: block; background: var(--action); }
+  .text { white-space: normal; word-break: keep-all; text-align: center; }
+  .count { font-size: 11.5px; color: #b9bfcc; margin-left: 3px; }
+  .quill { margin-left: 5px; font-family: "Segoe UI Emoji", "Malgun Gothic", sans-serif; }   /* 🪶 = more in 앱 로그 */
+  .toast.hit { cursor: pointer; }
+  .more { font-size: 11px; color: #b9bfcc; text-align: center; }
+  /* two lines (toast.js m.icon / m.sub - 망호 스캐너 새 망호 알림): three pictures each side of a line that
+     never wraps, the second line cut with … at the toast's width; the pictures say it, so no dot */
+  .two .dot { display: none; }
+  .two .lines { display: flex; flex-direction: column; align-items: center; min-width: 0; max-width: 100%; }
+  .two .head { display: flex; align-items: center; gap: 6px; white-space: nowrap; font-weight: 700; }
+  .two .head .text { white-space: nowrap; }
+  .two .sub { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: #d9dde6; }
+  .ics { display: flex; gap: 2px; flex: none; }
+  .ic { width: 18px; height: 13.5px; filter: drop-shadow(0 0 1px rgba(0,0,0,.9)); }
+  .ic .body { fill: var(--ic); fill-rule: evenodd; }
+  .ic .line { fill: none; stroke: var(--ic2, var(--ic)); stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+  .ic.whale { --ic: #5fb4ff; --ic2: #b4e0ff; }          /* the list's colours (style.css .kicon) */
+  .ic.submarine { --ic: #ffc64a; --ic2: #ffe08f; }
+</style>
+</head>
+<body>
+<div id="stack"></div>
+<script src="hitrects.js"></script>
+<script src="toast.js"></script>
+</body>
+</html>

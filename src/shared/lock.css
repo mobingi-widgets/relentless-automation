@@ -1,0 +1,87 @@
+/* lock.css - 잠금 (lock.js / lock-ui.js; same file in both overlays). Locked: the list (#root) dims
+   (--lock-dim: half the 투명도, against the window's own opacity; the pointer resting on it takes it to
+   about 0.1 on the screen - 2026-11-28 - and the small 🔒 on the ☰, outside #root, stays at the locked
+   strength); the 🔒 hint over it. (Not the area's outline: it has its own opacity, 0 until shown.) */
+body.locked #root { opacity: var(--lock-dim, .5); transition: opacity .25s; }
+
+#lockhint {
+  position: fixed; z-index: 1000; pointer-events: none;
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  color: #f2eee6; font: 600 13px/1.35 "Malgun Gothic", "Segoe UI", system-ui, sans-serif; white-space: nowrap;
+}
+#lockhint[hidden] { display: none; }
+/* No card anywhere (user 2026-11-27): each hint sits on a soft ellipse, a touch darker at its middle,
+   fading to nothing well inside its box, so no edge or box shape shows (1.9.2; the small one and the
+   🔓 too, 1.9.3). Locked, the list is at half the window's opacity; the 🔒 and words 1.4 x that, a
+   touch crisper than the background so they read over the rows under them (1.9.1). */
+#lockhint .lk, #lockhint .lt { opacity: .72; }
+#lockhint .lk { font-size: 34px; line-height: 1; font-family: "Segoe UI Emoji", "Apple Color Emoji", sans-serif; }
+/* the big hint's soft ellipse - one source: 망호 스캐너's 매우 작게 tile (style.css body.tile #tile) sits on the
+   same one (user 2026-11-28) */
+:root { --lock-hint-bg: radial-gradient(ellipse closest-side at center, rgba(16,19,25,.64) 0%, rgba(16,19,25,.58) 42%, rgba(16,19,25,.3) 72%, rgba(16,19,25,0) 100%); }
+#lockhint.big {
+  padding: 24px 50px 22px;
+  background: var(--lock-hint-bg);
+}
+/* the small one covers the ☰ (it cannot be clicked while locked): darker at its middle, so the ☰
+   under it does not show through */
+#lockhint.small {
+  box-sizing: border-box; justify-content: center; padding: 0; gap: 0;
+  background: radial-gradient(ellipse closest-side at center, rgba(16,19,25,.8) 0%, rgba(16,19,25,.66) 55%, rgba(16,19,25,0) 100%);
+}
+#lockhint.small .lk { font-size: 12px; }
+#lockhint.small .lt { display: none; }
+/* unlocking: the 🔓 takes the 🔒's place on the same background (big or small - lock-ui.js keeps
+   the shape), the words make way, then the whole fades out within the 0.6 s the 🔓 shows; the list
+   eases back to its normal look meanwhile (#root's transition) */
+#lockhint.unlock .lt { visibility: hidden; }
+#lockhint.unlock { animation: lock-out .6s ease-in forwards; }
+@keyframes lock-out {
+  0%, 30% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+/* the switch, first in the header: a fixed 20 px tab (글자 % leaves it), the padlock drawn in lines -
+   off = dim and open, on = bright and closed */
+.head .pill.lockbtn {
+  flex: none; width: 20px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; color: rgba(255,255,255,.42);
+}
+.lockbtn svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.lockbtn .body { stroke-width: 1.5; }
+.lockbtn .shut { display: none; }
+.head .pill.lockbtn.on { color: #fff; }
+.lockbtn.on .shut { display: inline; }
+.lockbtn.on .open { display: none; }
+.head .pill.lockbtn:hover { color: rgba(255,255,255,.75); }
+.head .pill.lockbtn.on:hover { color: #fff; }
+
+/* A compact bound (data-lock-compact - 망호 스캐너 잠금 때 매우 작게, 1.10.0: the tile): it dims like the
+   list; the big hint fills it with the attribute's short words (lock-ui.js), and what is marked
+   data-lock-fade fades to .3 meanwhile so they read cleanly. Nothing else has these marks. */
+body.locked [data-lock-compact] { opacity: var(--lock-dim, .5); transition: opacity .25s; }
+[data-lock-fade] { transition: opacity .2s; }
+body.lock-big [data-lock-fade] { opacity: .3; }
+#lockhint.big.compact { padding: 0; justify-content: center; gap: 4px; font-size: 11.5px; }
+#lockhint.big.compact .lk { font-size: 26px; }
+
+/* data-bubble (mobingi-addon's small ☰ widget, 2026-12-01): the big hint is the 🔒 alone filling the widget (lock-ui.js
+   sizes it), its words in the page's own bubble; the 🔓 the same */
+#lockhint.big.mini { padding: 0; gap: 0; justify-content: center; }
+#lockhint.big.mini .lt { display: none; }
+
+#lockhint .lk.wiggle { animation: lock-wiggle .24s ease-out; }
+@keyframes lock-wiggle {
+  0% { transform: rotate(0); }
+  25% { transform: rotate(-16deg); }
+  60% { transform: rotate(13deg); }
+  100% { transform: rotate(0); }
+}
+/* shaken up and down (lock.js axis 'y'): the 🔒 bobs up and down instead */
+#lockhint .lk.wiggle.vertical { animation: lock-wiggle-v .24s ease-out; }
+@keyframes lock-wiggle-v {
+  0% { transform: translateY(0); }
+  25% { transform: translateY(-.22em); }
+  60% { transform: translateY(.18em); }
+  100% { transform: translateY(0); }
+}

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'">
+<title>앱 로그</title>
+<link rel="stylesheet" href="update.css">
+<link rel="stylesheet" href="applog.css">
+</head>
+<body>
+<div id="card">
+  <h1 id="title">앱 로그</h1>
+  <p id="lead">🪶 붙은 알림의 자세한 내용 · 30일 보관 · 사용자 이름은 ~로 가림</p>
+  <div id="list"></div>
+  <div id="row">
+    <button id="folder" class="ghost">로그 폴더 열기</button>
+    <span class="grow"></span>
+    <button id="close" class="ghost">닫기</button>
+    <button id="copy" class="primary">복사</button>
+  </div>
+</div>
+<script src="cardsize.js"></script>
+<script src="applog-page.js"></script>
+</body>
+</html>

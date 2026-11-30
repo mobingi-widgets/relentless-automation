@@ -1,0 +1,489 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { createInterface } = require('node:readline');
+
+const pageTest = process.env.RELENTLESS_PAGE_TEST;
+if (pageTest) require('./shared/offscreen').install();
+const { app, BrowserWindow, ipcMain, nativeImage, screen, Tray } = require('electron');
+const consent = require('./shared/consent');
+const ctxmenu = require('./shared/ctxmenu');
+const dockLib = require('./shared/dock');
+const dragkeys = require('./shared/dragkeys');
+const hitpoll = require('./shared/hitpoll');
+const lockLib = require('./shared/lock');
+const tipUi = require('./tip-ui');
+const scenarioWindow = require('./scenario-window');
+const scenarioSettings = require('./scenario-settings-ui');
+const scenarioModel = require('./scenario-model');
+const scenarioProcess = require('./scenario-process');
+const updater = require('./shared/updater');
+const updateUi = require('./shared/update-ui');
+const toastUi = require('./shared/toast-ui');
+const trayState = require('./shared/tray-state');
+const applog = require('./shared/applog');
+const applogUi = require('./shared/applog-ui');
+const autostartLib = require('./shared/autostart');
+const { bounds, horizontalDock } = require('./placement');
+
+const ID = 'relentless-automation';
+const NAME = '극악무도한 자동화';
+const ASSETS = path.join(__dirname, '..', 'assets');
+const ICON = path.join(ASSETS, 'icon.png');
+const DEV = !app.isPackaged || fs.existsSync(path.join(__dirname, '..', '.git'));
+const DEV_PREVIEW = DEV && process.argv.includes('--dev-preview', 2);
+const SIZE = 48;
+const SCALE = { min: 70, max: 150, step: 10 };
+const scaleStep = (value, fallback = 100) => {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= SCALE.min && n <= SCALE.max && n % SCALE.step === 0 ? n : fallback;
+};
+
+app.setName(DEV ? `${ID}-dev` : ID);
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+if (pageTest) {
+  app.setPath('appData', pageTest);
+  app.setPath('userData', pageTest);
+}
+
+let cfg = {};
+let game = {};
+let active = false;
+let blocked = false;
+let needsResume = false;
+let stopping = null;
+let stopWarning = '';
+let quitting = false;
+let scenarios = scenarioModel.defaults();
+let hidden = false;
+let interactive = false;
+let testCursor;
+let workPath = [];
+let win, scenario, editor, menu, tray, trayUi, tracker, dock, hit, lock, lockTip, updates, autostart, log, logUi, toast;
+const runner = scenarioProcess.create(onScenarioStatus, pageTest ? require('../test/smoke').spawnWorker : undefined);
+const file = (name) => path.join(app.getPath('userData'), name);
+const cursor = () => testCursor ?? screen.getCursorScreenPoint();
+const scale = () => (cfg.scale ?? 100) / 100;
+const overlayZoom = () => win?.webContents.getZoomFactor() ?? scale();
+const send = (data) => { if (win && !win.isDestroyed()) win.webContents.send('widget-state', data); };
+const overlayRects = () => [win, scenario?.window()].filter((window) => window?.isVisible()).map((window) => window.getBounds());
+const webPreferences = { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false };
+
+function saveCfg(patch) {
+  const next = { ...cfg };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) delete next[key];
+    else next[key] = value;
+  }
+  fs.mkdirSync(app.getPath('userData'), { recursive: true });
+  fs.writeFileSync(file('overlay.tmp'), JSON.stringify(next, null, 2));
+  fs.renameSync(file('overlay.tmp'), file('overlay.json'));
+  cfg = next;
+}
+
+function gameRect() {
+  if (!game.found || game.minimized || !game.rect) return null;
+  const [x, y, width, height] = game.rect;
+  return screen.screenToDipRect(null, { x, y, width, height });
+}
+
+function placeScenario() {
+  scenario?.place(horizontalDock(cfg) === 'left' ? 'right' : 'left', overlayZoom());
+}
+
+function place() {
+  if (!win || win.isDestroyed() || dock?.active()) return;
+  const g = gameRect();
+  const area = g ? screen.getDisplayMatching(g).workArea : cfg.appPos
+    ? screen.getDisplayNearestPoint(cfg.appPos).workArea : screen.getPrimaryDisplay().workArea;
+  const zoom = Math.min(scale(), area.width / SIZE, area.height / SIZE);
+  const zoomChanged = Math.abs(overlayZoom() - zoom) > .001;
+  if (zoomChanged) win.webContents.setZoomFactor(zoom);
+  const size = Math.round(SIZE * zoom);
+  const target = bounds({ area, game: g, position: cfg, size });
+  const old = win.getBounds();
+  // Windows may keep extra transparent height below its native minimum size.
+  if (zoomChanged || old.x !== target.x || old.y !== target.y || old.width !== size) {
+    win.setBounds(target);
+    lockTip?.place();
+    toast?.place();
+  }
+  placeScenario();
+}
+
+function setActive(on) {
+  if (on === active) return;
+  active = on;
+  blocked = false;
+  needsResume = false;
+  stopping = null;
+  stopWarning = '';
+  if (active) {
+    lock.unlock();
+    setShown(true);
+  } else if (tray) tray.setToolTip(`${NAME}\n클릭: 숨기기`);
+  if (!on) {
+    workPath = [];
+    lockTip?.show(null);
+  }
+  lock.sample(cursor());
+  publishActivity();
+  if (!on) scenario?.publish({ type: 'scenario-progress', percent: null });
+  log?.log('info', NAME, on ? '활성화했습니다.' : '비활성화했습니다.');
+}
+
+function publishActivity() {
+  const message = { type: 'active', on: active, blocked, stopping };
+  send(message);
+  scenario?.publish(message);
+}
+
+const selectedScenario = () => scenarios.entries.find((entry) => entry.id === scenarios.selected);
+const scenarioName = () => selectedScenario()?.name ?? '';
+
+function requestStop() {
+  if (stopping === 'force') return;
+  stopping = stopping === 'finish' ? 'force' : 'finish';
+  const force = stopping === 'force';
+  needsResume = false;
+  runner.stop(force);
+  log?.log('info', NAME, force ? '현재 작업 강제 중단 요청' : '현재 작업이 끝나면 시나리오를 중지합니다.');
+  publishActivity();
+}
+
+function toggleActivity() {
+  if (active) {
+    if (runner.busy()) requestStop();
+    else setActive(false);
+    return;
+  }
+  if (runner.busy()) return;
+  if (pageTest) startPreview();
+  else if (scenarioModel.activeGoals(selectedScenario()).length) editor.openRun(selectedScenario());
+  else toast?.notify({ text: '시나리오 설정에서 실행할 목표를 선택해 주세요.', level: 'action' });
+}
+
+function startPreview() {
+  setActive(true);
+  scenario?.publish({ type: 'scenario-progress', percent: 64 });
+}
+
+function onScenarioStatus(info) {
+  if (info.state === 'progress') {
+    if (active) scenario?.publish({ type: 'scenario-progress', percent: info.percent });
+    return;
+  }
+  if (Array.isArray(info.path)) {
+    workPath = info.path;
+    sampleWorkTip(cursor());
+  }
+  if (info.state === 'work') return;
+  const severity = ['blocked', 'manual', 'stop-warning'].includes(info.state) ? 'warn' : 'info';
+  const spent = Number.isInteger(info.spent) ? ` · 정령의 날개 ${info.spent}개 사용` : '';
+  const entry = log?.log(severity, NAME, `${info.text}${spent}`);
+  if (info.state === 'stop-warning') {
+    stopWarning = info.text;
+    toast?.notify({ text: info.text, level: 'action', log: entry?.id });
+    return;
+  }
+  if (info.state === 'manual') {
+    toast?.notify({ text: info.text, level: 'action', log: entry?.id });
+    return;
+  }
+  if (info.state === 'ended') {
+    setActive(false);
+    if (quitting) app.quit();
+    else toast?.notify({ text: `${info.text}${spent}`, level: 'info', log: entry?.id });
+    return;
+  }
+  blocked = info.state === 'blocked';
+  needsResume = !stopping && blocked && info.manual;
+  publishActivity();
+  if (blocked) toast?.notify({ text: info.text, level: 'action', log: entry?.id });
+}
+
+function saveScenarios(next) {
+  saveCfg({ scenarios: next });
+  scenarios = next;
+  setActive(false);
+  scenario.publish({ type: 'scenario-name', name: scenarioName() });
+}
+
+function setShown(show) {
+  if (!win || win.isDestroyed() || (!show && active)) return;
+  hidden = !show;
+  if (show) {
+    place();
+    win.showInactive();
+    keepDialogsOnTop();
+  } else {
+    dock?.cancel();
+    lockTip?.show(null);
+    win.hide();
+  }
+  hit.tick();
+  trayUi?.update({ hidden });
+  if (active) tray?.setToolTip(`${NAME} · 활성\n우클릭: 중지`);
+}
+
+function resetPosition() {
+  dock?.cancel();
+  saveCfg({ appPos: undefined, dock: undefined, m: undefined, cx: undefined, align: undefined,
+    dx: undefined, fy: undefined, fyb: undefined, valign: undefined, scenarioDockSide: undefined });
+  place();
+}
+
+const markHealthy = () => { if (!DEV) updater.markHealthy(file('update-ok.json'), app.getVersion()); };
+const askNotice = (mode) => consent.ask({ dir: __dirname, iconDir: ASSETS, title: `${NAME} — 이용 안내`,
+  mode, seen: cfg.notice || 0, near: gameRect, avoid: overlayRects, zoom: scale(), onShown: markHealthy });
+
+function keepDialogsOnTop() {
+  updates.keepTop();
+  consent.keepTop();
+  logUi?.keepTop();
+  editor?.keepTop();
+}
+
+function keepToastsAndDialogsOnTop() {
+  const toastWin = toast?.window();
+  if (toastWin?.isVisible()) toastWin.moveTop();
+  keepDialogsOnTop();
+}
+
+function showTip(text) {
+  if (!text) {
+    lockTip?.show(null);
+    return;
+  }
+  lockTip ??= tipUi.create({ overlay: win, title: `${NAME} — 툴팁`, zoom: overlayZoom, webPreferences, under: keepToastsAndDialogsOnTop });
+  lockTip.show(text);
+}
+
+function showLockTip(text) {
+  if (active) return;
+  showTip(typeof text === 'string' && !hidden && !menu?.isOpen() && lock.state().hint === 'big' ? text : null);
+}
+
+function sampleWorkTip(point) {
+  if (!active) return;
+  const { x, y, width, height } = win.getBounds();
+  const overWidget = point.x >= x && point.x < x + width && point.y >= y && point.y < y + Math.min(width, height);
+  const canShow = overWidget && win.isVisible() && !dock?.active() && !menu?.isOpen() && !editor?.isOpen() &&
+    !logUi?.window()?.isVisible();
+  const status = stopping === 'finish' ? '종료 예정 · 한 번 더 누르면 강제 중단' : stopping === 'force'
+    ? stopWarning || '현재 작업 중단 요청 중' : blocked ? '작업 일시 중지' : '';
+  const path = [workPath.join('\n> '), status].filter(Boolean).join('\n');
+  showTip(canShow ? path : null);
+}
+
+function menuItems() {
+  return [
+    ...(lock?.topItems() ?? []),
+    { type: 'title', label: NAME },
+    { id: 'activate', type: 'item', label: stopping === 'force' ? '중단 요청 중' : stopping === 'finish' ? '강제 중단'
+      : active && runner.busy() ? '현재 작업 후 중지' : active ? '중지' : '활성화', disabled: stopping === 'force' },
+    { id: 'scenario-select', type: 'item', label: '시나리오 선택', disabled: runner.busy() },
+    ...(needsResume ? [{ id: 'resume', type: 'item', label: '인게임 팝업 닫고 재개' }] : []),
+    ...(DEV_PREVIEW && !active && !runner.busy() ? [{ id: 'preview', type: 'item', label: '시나리오 미리보기' }] : []),
+    ...(DEV_PREVIEW && active && !runner.busy()
+      ? [{ id: 'preview-blocked', type: 'toggle', label: '인게임 팝업 차단 미리보기', on: blocked }] : []),
+    { type: 'sep' },
+    { id: 'visibility', type: 'item', label: hidden ? '위젯 보이기' : '위젯 숨기기', disabled: active,
+      tip: active ? '활성 중에는 위젯을 표시합니다.' : undefined },
+    { id: 'scale', type: 'stepper', label: '배율', value: cfg.scale, unit: '%', ...SCALE, tip: '위젯·메뉴·설정 창 전체 크기' },
+    { id: 'lock-auto', type: 'toggle', label: '자동 잠금', on: cfg.lock === true,
+      tip: '비활성 상태에서 위젯 밖으로 나가고 3초 뒤 잠깁니다. 위젯 위에서 마우스를 흔들면 풀립니다.' },
+    ...toast.menuItems(),
+    { type: 'sep' },
+    ...updates.menuItems(),
+    { type: 'sep' },
+    { type: 'bar', buttons: [{ id: 'notice', icon: 'info', label: '이용 안내 보기' },
+      { id: 'reset-pos', icon: 'locate', label: '위치 초기화' }, autostart.button(),
+      { id: 'applog', icon: 'log', label: '앱 로그 보기' }, ...toast.barButtons()],
+      end: { id: 'quit', icon: 'power', text: '종료', label: '종료' } },
+  ];
+}
+
+function menuAct(id, option) {
+  if (id === 'scale') {
+    const next = scaleStep(option, cfg.scale);
+    if (next !== cfg.scale) { saveCfg({ scale: next }); place(); editor?.place(); }
+    return true;
+  }
+  if (id.startsWith('upd-')) return updates.menuAct(id);
+  if (id.startsWith('toast-')) return toast.menuAct(id, option);
+  if (id === 'autostart') return !DEV && (option === 'on' || option === 'off') && autostart.set(option === 'on');
+  if (id === 'activate') setImmediate(toggleActivity);
+  if (id === 'scenario-select' && !runner.busy()) setImmediate(() => { lockTip?.show(null); editor.open(); });
+  if (id === 'resume' && needsResume) runner.resume();
+  if (id === 'preview' && DEV_PREVIEW && !active && !runner.busy()) startPreview();
+  if (id === 'preview-blocked' && DEV_PREVIEW && active && !runner.busy()) { blocked = !blocked; publishActivity(); return true; }
+  if (id === 'visibility') setShown(hidden);
+  if (id === 'reset-pos') resetPosition();
+  if (id === 'lock-release') return lock.menuAct(id);
+  if (id === 'lock-auto') { lock.toggle(); return true; }
+  if (id === 'notice') setImmediate(() => askNotice('view'));
+  if (id === 'applog') setImmediate(() => logUi.open());
+  if (id === 'quit') app.quit();
+  return false;
+}
+
+function createTray(TrayType = Tray) {
+  tray = new TrayType(nativeImage.createFromPath(path.join(ASSETS, 'tray.png')));
+  trayUi = trayState.create({ tray, dir: ASSETS, name: NAME });
+  trayUi.update({ hidden });
+  tray.on('click', () => setShown(hidden));
+  tray.on('right-click', () => {
+    lockTip?.show(null);
+    menu?.close();
+    tray.popUpContextMenu(ctxmenu.toNative(menuItems(), menuAct));
+  });
+  return tray;
+}
+
+function openMenu() {
+  lockTip?.show(null);
+  const { x, y } = cursor();
+  menu ??= ctxmenu.create();
+  menu.open({ build: menuItems, act: menuAct, zoom: scale(), anchor: { x, y, right: true, beside: win.getBounds() },
+    onClose: keepDialogsOnTop });
+}
+
+function createWindow(keys, refocus) {
+  win = new BrowserWindow({ width: SIZE, height: SIZE, minWidth: 1, minHeight: 1, show: false, frame: false, transparent: true, hasShadow: false,
+    resizable: false, focusable: false, skipTaskbar: true, alwaysOnTop: true, title: NAME, icon: ICON,
+    webPreferences });
+  win.setAlwaysOnTop(true, 'screen-saver');
+  win.setIgnoreMouseEvents(true, { forward: true });
+  win.on('move', placeScenario);
+  win.on('show', placeScenario);
+  win.on('hide', placeScenario);
+  win.webContents.on('will-navigate', (event) => event.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+
+  lock = lockLib.create({ win, zoom: overlayZoom, enabled: () => cfg.lock === true, save: (on) => saveCfg({ lock: on }),
+    appMode: () => hidden, blocked: () => active || dock?.active() || menu?.isOpen() || logUi?.window()?.isVisible() || editor?.isOpen(),
+    opacity: () => 1, side: () => cfg.dock === 'left' ? 'left' : 'right',
+    toPage: (data) => { send(data); scenario?.setDim(data.dim); } });
+  hit = hitpoll.create({ win, zoom: overlayZoom, cursor, hold: () => dock?.active(),
+    sample: (point) => { lock.sample(point); sampleWorkTip(point); }, locked: () => lock.locked(), get: () => interactive,
+    set: (on) => { interactive = on; win.setIgnoreMouseEvents(!on, { forward: true }); } });
+  dock = dockLib.create({ win, name: app.getName(), title: NAME, gameRect, cursor, keys, refocus,
+    appMode: () => !gameRect(), dock: () => cfg.dock, valign: () => cfg.valign,
+    onState: ({ on }) => { if (on) interactive = true; else hit.tick(); },
+    onDrop: ({ dropped, ...position }) => {
+      saveCfg({ ...position, scenarioDockSide: horizontalDock({ dock: position.dock, scenarioDockSide: horizontalDock(cfg) }) });
+      place();
+      keepDialogsOnTop();
+    },
+    onCancel: () => { place(); keepDialogsOnTop(); } });
+  ipcMain.on('ui', (event, action, value) => {
+    if (action === 'tip-size') { lockTip?.measure(event.sender, value); return; }
+    if (event.sender !== win.webContents) return;
+    if (action === 'hits') hit.setRects(value);
+    if (action === 'lock-bound') lock.setBound(value?.rects, value?.fresh);
+    if (action === 'lock-tip') showLockTip(value);
+    if (action === 'drop') dock.end();
+    if (lock.locked() || dock.active()) return;
+    if (action === 'drag') dock.start();
+    if (action === 'activate') toggleActivity();
+    if (action === 'menu') openMenu();
+  });
+  return win.loadFile(path.join(__dirname, 'index.html'));
+}
+
+function trackerSend(text) {
+  if (!tracker?.stdin.writable) return false;
+  tracker.stdin.write(`${text}\n`);
+  return true;
+}
+
+function startTracker(keys, refocus) {
+  tracker = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', path.join(__dirname, 'gamewin.ps1'), '-Owner', String(process.pid)], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  tracker.stdin.on('error', () => {});
+  tracker.on('error', (error) => log.log('warn', NAME, '게임 창을 찾는 도구를 실행하지 못했습니다.', error.message));
+  createInterface({ input: tracker.stdout }).on('line', (line) => {
+    let next;
+    try { next = JSON.parse(line); } catch { return; }
+    if (next.type === 'keys') { keys.feed(next); return; }
+    if (next.type === 'front') { refocus.done(); return; }
+    game = next;
+    place();
+  });
+  tracker.on('exit', () => { game = {}; place(); });
+}
+
+async function start() {
+  try { cfg = JSON.parse(fs.readFileSync(file('overlay.json'), 'utf8')); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  cfg.scale = scaleStep(cfg.scale);
+  if (cfg.scenarios) {
+    try { scenarios = scenarioModel.validate(cfg.scenarios); }
+    catch (error) { console.error(`시나리오 설정: ${error.message}`); }
+  }
+  updates = updateUi.create({ dir: ASSETS, repo: ID, app: ID, title: NAME, version: app.getVersion(),
+    userData: app.getPath('userData'), dev: () => DEV, canInstall: () => app.isPackaged && !DEV, cfg: () => cfg, saveCfg, zoom: scale,
+    stageRoot: () => path.join(process.resourcesPath, '.update'), previousDir: () => path.join(process.resourcesPath, '.update', 'previous'),
+    installOpts: () => ({ appDir: path.join(process.resourcesPath, 'app'), keep: [], launch: process.execPath,
+      launchCwd: path.dirname(process.execPath) }), near: gameRect, avoid: overlayRects, quit: () => app.quit(),
+    page: (data) => { if (data.type === 'update-toast') toast?.notify({ text: data.text, level: data.level }); } });
+
+  const version = consent.noticeVersion(__dirname);
+  if ((cfg.notice ?? 0) < version) {
+    const answer = await askNotice(!DEV && updates.hasPrevious() ? 'guard' : 'ask');
+    if (answer === 'rollback') { updates.rollback(); return; }
+    if (answer !== true) { app.quit(); return; }
+    saveCfg({ notice: version, noticeAt: new Date().toISOString() });
+  }
+  log = applog.create({ dir: file('logs'), app: ID, version: app.getVersion(), dev: DEV });
+  log.log('info', NAME, `시작 · ${app.getVersion()}`);
+  logUi = applogUi.create({ log, title: NAME, zoom: scale, near: gameRect, avoid: overlayRects });
+  autostart = autostartLib.create({ name: `mobingi-${ID}`, installed: () => !DEV, exe: () => process.execPath,
+    want: () => cfg.autostart === true, save: (on) => saveCfg({ autostart: on }),
+    onFail: (_kind, text) => toast?.notify({ text, level: 'warn' }),
+    login: { get: (options) => DEV ? {} : app.getLoginItemSettings(options),
+      set: (options) => { if (!DEV) app.setLoginItemSettings(options); } } });
+  const keys = dragkeys.create({ send: (on) => trackerSend(on ? 'keys on' : 'keys off') });
+  const refocus = dragkeys.refocus({ front: () => game.front === 'game', ask: () => trackerSend('front') });
+  await createWindow(keys, refocus);
+  scenario = await scenarioWindow.create({ overlay: win, name: scenarioName(), title: `${NAME} — 시나리오`,
+    webPreferences, under: keepToastsAndDialogsOnTop });
+  editor = scenarioSettings.create({ overlay: win, gameRect, webPreferences, scale, read: () => scenarios, save: saveScenarios,
+    start: (goals, budget) => { if (!active && !runner.busy() && runner.start(goals, budget)) setActive(true); } });
+  toast = toastUi.create({ title: NAME, source: NAME, gameRect, gameVisible: () => !!gameRect(), zoom: scale,
+    always: true, under: keepDialogsOnTop, onLog: (id) => logUi.open(id), settings: () => cfg.toast,
+    save: (patch) => saveCfg({ toast: { ...cfg.toast, ...patch } }) });
+  place();
+  win.showInactive();
+  markHealthy();
+
+  if (pageTest) {
+    await require('../test/smoke').run({ win, lock, dock, cfg: () => cfg, cursor: (point) => { testCursor = point; },
+      setGame: (rect) => { game = { found: true, rect }; place(); }, menu: () => menu?.window(), toast: toast.window,
+      lockTip: () => lockTip?.window(), scenario: scenario.window(), editor, createTray,
+      scenarioStatus: onScenarioStatus, logEntries: () => log.recent() });
+    return;
+  }
+  createTray();
+  startTracker(keys, refocus);
+  updates.start();
+  if (!DEV) {
+    autostart.sync();
+    setTimeout(() => updates.afterStart(), 4000);
+    setTimeout(() => updater.cleanup(path.join(process.resourcesPath, '.update'), app.getVersion()), 90000);
+  }
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', () => setShown(true));
+  app.on('window-all-closed', () => {});
+  app.whenReady().then(start).catch((error) => { console.error(error.stack); app.exit(1); });
+}
+app.on('before-quit', (event) => {
+  if (runner.busy()) { event.preventDefault(); quitting = true; requestStop(); return; }
+  dock?.cancel(); hit?.stop(); tracker?.kill(); tray?.destroy(); log?.close();
+});

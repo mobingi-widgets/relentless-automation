@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'">
+<title>시나리오 설정</title>
+<link rel="stylesheet" href="shared/update.css">
+<link rel="stylesheet" href="scenario-settings.css">
+<script src="search-picker.js" defer></script>
+<script src="scenario-settings.js" defer></script>
+</head>
+<body>
+<main id="card">
+  <h1>시나리오 설정</h1>
+  <div class="fields">
+    <label for="scenarios">시나리오</label>
+    <div id="scenario-picker" class="search-picker">
+      <input id="scenarios" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false"
+        aria-controls="scenario-results" placeholder="시나리오 이름 검색" autocomplete="off" spellcheck="false" disabled>
+      <button class="search-toggle" type="button" tabindex="-1" aria-label="시나리오 목록" disabled></button>
+      <div class="search-popup" hidden>
+        <div id="scenario-results" class="search-results" role="listbox" aria-label="시나리오 검색 결과"></div>
+        <p class="muted search-empty" role="status" hidden>검색 결과가 없습니다.</p>
+      </div>
+    </div>
+    <div class="scenario-actions">
+      <button id="new" type="button" class="ghost">새 시나리오</button>
+      <button id="duplicate" type="button" class="ghost">복제</button>
+      <button id="delete" type="button" class="ghost">삭제</button>
+    </div>
+    <label for="name">시나리오 이름</label>
+    <input id="name" type="text" autocomplete="off">
+  </div>
+  <div id="columns">
+    <section id="goals" aria-labelledby="goals-heading">
+      <h2 id="goals-heading">시나리오 달성 목표</h2>
+      <div id="goal-list"></div>
+      <p id="drop-hint">템플릿을 이곳에 끌어 놓으세요.</p>
+    </section>
+    <section aria-labelledby="templates-heading">
+      <h2 id="templates-heading">시나리오 템플릿</h2>
+      <button id="stockpile" type="button" class="template" draggable="true">아이템 비축</button>
+    </section>
+  </div>
+  <div id="row">
+    <span id="status" class="grow" role="status"></span>
+    <button id="cancel" type="button" class="ghost">취소</button>
+    <button id="save" type="button" class="primary green">저장하고 선택</button>
+  </div>
+</main>
+</body>
+</html>

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'">
+<title>시나리오 실행</title>
+<link rel="stylesheet" href="shared/update.css">
+<link rel="stylesheet" href="scenario-settings.css">
+<script src="scenario-run.js" defer></script>
+</head>
+<body>
+<main id="card">
+  <h1>시나리오 실행</h1>
+  <p id="scenario-title"></p>
+  <form id="goal-form">
+    <div id="goal-fields">
+      <ul id="warn">
+        <li>제작·가공 등록·채집은 건당 정령의 날개 5개를 사용합니다. 수령은 무료입니다.</li>
+        <li>캐릭터가 이동합니다. 한도에 도달하면 새 작업을 멈춥니다.</li>
+        <li id="optimized" hidden>최적 채집은 부산물을 모으기 위해 다른 목표의 재료를 더 채집하거나 콜헨으로 이동합니다.</li>
+      </ul>
+      <div class="fields">
+        <label for="budget">날개 사용 한도</label>
+        <input id="budget" type="number" min="0" required>
+      </div>
+    </div>
+    <div id="row"><span class="grow"></span><button id="cancel" type="button" class="ghost">취소</button>
+      <button type="submit" class="primary green">동의하고 실행</button></div>
+  </form>
+</main>
+</body>
+</html>

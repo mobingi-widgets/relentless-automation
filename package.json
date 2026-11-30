@@ -1,0 +1,8 @@
+{
+  "name": "relentless-automation",
+  "version": "0.1.0",
+  "private": true,
+  "main": "src/main.js",
+  "scripts": { "start": "electron .", "test": "node --test test/*.test.js && python -B -m unittest discover -s test && node test/page.js" },
+  "devDependencies": { "electron": "45.3.1" }
+}

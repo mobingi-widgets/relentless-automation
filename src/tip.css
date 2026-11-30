@@ -1,0 +1,13 @@
+/* the tooltip window - the overlays' own (망호 스캐너 tip.html): bold 11px, a dark rounded box with a soft shadow */
+* { box-sizing: border-box; }
+:root { --text: 1; }
+html, body { margin: 0; background: transparent; overflow: hidden; }
+body { font: 700 calc(var(--text) * 11px)/1.35 "Malgun Gothic", "Segoe UI", system-ui, sans-serif; color: #e7e3da; user-select: none; }
+#tip { position: absolute; width: max-content; max-width: calc(var(--text) * 300px); padding: 6px 8px;
+  border-radius: 9px; background: rgba(14,17,22,.94); border: 1px solid rgba(255,255,255,.16); box-shadow: 0 4px 14px rgba(0,0,0,.45);
+  overflow-wrap: anywhere; word-break: keep-all; white-space: pre-line; }
+strong { display: block; color: #fff; font-size: calc(var(--text) * 11.5px); margin-bottom: 3px; }
+table { border-collapse: collapse; }
+td { padding: 0 5px 0 0; white-space: nowrap; }
+td:first-child { padding-right: 10px; color: #9aa0ad; font-weight: 400; }
+p { margin: 2px 0 0; }

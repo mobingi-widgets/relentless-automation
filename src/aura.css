@@ -1,0 +1,29 @@
+:root {
+  --aura-color: #e0fdff;
+  --aura-filter: drop-shadow(0 0 4px rgba(119, 232, 255, .6));
+  --aura-animation: glow 1.65s ease-in-out infinite;
+}
+@keyframes glow {
+  0%, 100% { filter: drop-shadow(0 0 4px rgba(119, 232, 255, .26)); }
+  42% { filter: var(--aura-filter); }
+}
+body.blocked {
+  --aura-color: #ffe6e0;
+  --aura-filter: drop-shadow(0 0 7px rgba(255, 52, 61, .94));
+  --aura-animation: blocked-glow .68s ease-in-out infinite;
+}
+@keyframes blocked-glow {
+  0%, 100% { filter: drop-shadow(0 0 4px rgba(255, 52, 61, .42)); }
+  42% { filter: var(--aura-filter); }
+  62% { filter: drop-shadow(0 0 5px rgba(255, 52, 61, .62)); }
+  75% { filter: drop-shadow(0 0 6px rgba(255, 52, 61, .82)); }
+}
+body.stopping {
+  --aura-color: #ffe38b;
+  --aura-filter: drop-shadow(0 0 6px rgba(255, 188, 47, .9));
+  --aura-animation: stopping-glow 1.2s ease-in-out infinite;
+}
+@keyframes stopping-glow {
+  0%, 100% { opacity: .5; filter: drop-shadow(0 0 2px rgba(255, 188, 47, .25)); }
+  50% { opacity: 1; filter: var(--aura-filter); }
+}
