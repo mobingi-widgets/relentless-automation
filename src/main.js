@@ -68,7 +68,6 @@ const cursor = () => testCursor ?? screen.getCursorScreenPoint();
 const scale = () => (cfg.scale ?? 100) / 100;
 const overlayZoom = () => win?.webContents.getZoomFactor() ?? scale();
 const send = (data) => { if (win && !win.isDestroyed()) win.webContents.send('widget-state', data); };
-const overlayRects = () => [win, scenario?.window()].filter((window) => window?.isVisible()).map((window) => window.getBounds());
 const webPreferences = { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false };
 
 function saveCfg(patch) {
@@ -237,7 +236,7 @@ function resetPosition() {
 
 const markHealthy = () => { if (!DEV) updater.markHealthy(file('update-ok.json'), app.getVersion()); };
 const askNotice = (mode) => consent.ask({ dir: __dirname, iconDir: ASSETS, title: `${NAME} — 이용 안내`,
-  mode, seen: cfg.notice || 0, near: gameRect, avoid: overlayRects, zoom: scale(), onShown: markHealthy });
+  mode, seen: cfg.notice || 0, near: gameRect, zoom: scale(), onShown: markHealthy });
 
 function keepDialogsOnTop() {
   updates.keepTop();
@@ -428,7 +427,7 @@ async function start() {
     userData: app.getPath('userData'), dev: () => DEV, canInstall: () => app.isPackaged && !DEV, cfg: () => cfg, saveCfg, zoom: scale,
     stageRoot: () => path.join(process.resourcesPath, '.update'), previousDir: () => path.join(process.resourcesPath, '.update', 'previous'),
     installOpts: () => ({ appDir: path.join(process.resourcesPath, 'app'), keep: [], launch: process.execPath,
-      launchCwd: path.dirname(process.execPath) }), near: gameRect, avoid: overlayRects, quit: () => app.quit(),
+      launchCwd: path.dirname(process.execPath) }), near: gameRect, quit: () => app.quit(),
     page: (data) => { if (data.type === 'update-toast') toast?.notify({ text: data.text, level: data.level }); } });
 
   const version = consent.noticeVersion(__dirname);
@@ -440,7 +439,7 @@ async function start() {
   }
   log = applog.create({ dir: file('logs'), app: ID, version: app.getVersion(), dev: DEV });
   log.log('info', NAME, `시작 · ${app.getVersion()}`);
-  logUi = applogUi.create({ log, title: NAME, zoom: scale, near: gameRect, avoid: overlayRects });
+  logUi = applogUi.create({ log, title: NAME, zoom: scale, near: gameRect });
   autostart = autostartLib.create({ name: `mobingi-${ID}`, installed: () => !DEV, exe: () => process.execPath,
     want: () => cfg.autostart === true, save: (on) => saveCfg({ autostart: on }),
     onFail: (_kind, text) => toast?.notify({ text, level: 'warn' }),

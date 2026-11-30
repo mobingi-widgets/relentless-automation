@@ -1,8 +1,9 @@
 'use strict';
 
-const { BrowserWindow, ipcMain, screen } = require('electron');
+const { BrowserWindow, ipcMain } = require('electron');
 const path = require('node:path');
 const cardwin = require('./shared/cardwin');
+const place = require('./shared/place');
 const model = require('./scenario-model');
 const RUN_BUDGET = { initial: 1000, max: 10000, step: 5 };
 
@@ -13,16 +14,14 @@ function create({ overlay, gameRect, webPreferences, scale, read, save, start })
 
   function openCard({ title, file, parent, width, height, payload, closed }) {
     const { l, r, t, b } = cardwin.MARGIN;
+    // the dialogs' rule (shared/place.js, user 2026-12-01): over the overlay = the game window's middle, or the primary
+    // monitor's without one / with it minimized; a card opened from a card = that card's middle. Kept inside the work
+    // area with room for the shadow.
     const layout = () => {
       const anchor = parent === overlay ? gameRect() : cardwin.toCard(parent.getBounds(), parent.webContents.getZoomFactor());
-      const area = (anchor ? screen.getDisplayMatching(anchor) : screen.getPrimaryDisplay()).workArea;
-      const center = anchor ?? area;
+      const area = place.areaOf(anchor);
       const zoom = Math.min(scale(), area.width / (width + l + r), area.height / (height + t + b));
-      const card = { width: Math.round(width * zoom), height: Math.round(height * zoom) };
-      card.x = Math.max(area.x + l * zoom, Math.min(center.x + (center.width - card.width) / 2,
-        area.x + area.width - r * zoom - card.width));
-      card.y = Math.max(area.y + t * zoom, Math.min(center.y + (center.height - card.height) / 2,
-        area.y + area.height - b * zoom - card.height));
+      const card = place.center(width * zoom, height * zoom, anchor, { pad: Math.ceil(Math.max(l, r, t, b) * zoom) });
       return { zoom, bounds: cardwin.toWindow(card, zoom) };
     };
     const window = new BrowserWindow({ ...layout().bounds, title, parent, modal: true, show: false,
