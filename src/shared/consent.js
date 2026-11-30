@@ -17,7 +17,7 @@ const { BrowserWindow, ipcMain, screen } = require('electron');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { clearOf } = require('./dock');
+const place = require('./place');
 
 let open = null;                      // { win, promise } while a notice is up
 
@@ -57,25 +57,14 @@ async function drawn(win) {
   })`).catch(() => false);
 }
 
-// Where the notice opens (DIP) -> { x, y, width, height }. near: () => the game window's rect | null - given
-// (user 2026-11-28), the rule of the update window: on the game's monitor (its size limited by that work area),
-// centred on the game, a third down, kept inside that work area. Without one (the start-up ask comes before the game
-// is tracked), the middle of the primary monitor as before. Then clear of the overlays (avoid). scr: tests only.
-function placeNotice({ zoom = 1, near, avoid, scr = screen } = {}) {
+// Where the notice opens (DIP) -> { x, y, width, height } - the dialogs' rule (place.js, user 2026-12-01): near: () =>
+// the anchor's rect | null - the game window (not minimized), or the dialog it was opened from (the update window's
+// changed notice); none (no game, minimized, the start-up ask before the game is found): the middle of the primary
+// monitor. Its size limited by that work area, kept inside it. Not moved aside for the overlays (avoid: ignored).
+// scr: tests only.
+function placeNotice({ zoom = 1, near, scr = screen } = {}) {
   const z = zoom > 0.3 && zoom < 4 ? zoom : 1;
-  let g = null;
-  try { g = near ? near() : null; } catch { g = null; }
-  if (!(g && [g.x, g.y, g.width, g.height].every(Number.isFinite) && g.width > 0 && g.height > 0)) g = null;
-  const a = (g ? scr.getDisplayMatching(g) : scr.getPrimaryDisplay()).workArea;
-  const w = Math.min(Math.round(560 * z), a.width - 40);
-  const h = Math.min(Math.round(700 * z), a.height - 40);
-  const want = g
-    ? { x: Math.round(Math.max(a.x + 10, Math.min(g.x + (g.width - w) / 2, a.x + a.width - w - 10))),
-      y: Math.round(Math.max(a.y + 10, Math.min(g.y + Math.max(10, (g.height - h) / 3), a.y + a.height - h - 10))), width: w, height: h }
-    : { x: Math.round(a.x + (a.width - w) / 2), y: Math.round(a.y + (a.height - h) / 2), width: w, height: h };
-  let rects = [];
-  try { rects = avoid ? avoid() : []; } catch { /* placed as wanted */ }
-  return clearOf(want, rects, a);
+  return place.center(560 * z, 700 * z, near || null, { pad: 20, scr });
 }
 
 // -> Promise<true | false | 'rollback'>. mode: ask | guard | update | view (see notice.js).
@@ -85,17 +74,17 @@ function placeNotice({ zoom = 1, near, avoid, scr = screen } = {}) {
 // there: the swap script (apply-update.ps1) rolls back unless the new version reports
 // within 60 s, and reading the notice must not count against that.
 // zoom: the overlay's text zoom (글자 작게/중간/크게), so the notice reads at the same size.
-// avoid: () => DIP rects - the overlays (this program's and the others') to open clear of (1.9.2 /
+// avoid: ignored (2026-12-01: dialogs are not moved aside for the overlays - place.js); before: the overlays to open clear of (1.9.2 /
 // 1.6.2: it could open under them); it is kept above them with keepTop().
 // near: () => the game window's DIP rect | null - the notice opens over it (placeNotice).
 // seen: the edition the user agreed to before (cfg.notice), 0 = never - lower than this notice's, the page
 // marks what changed since and offers 달라진 점만 보기 (notice.js).
-function ask({ dir, title, mode = 'ask', iconDir, onShown, zoom = 1, avoid, near, seen = 0 }) {
+function ask({ dir, title, mode = 'ask', iconDir, onShown, zoom = 1, near, seen = 0 }) {
   if (open) { open.win.moveTop(); return open.promise; }
   const z = zoom > 0.3 && zoom < 4 ? zoom : 1;
   const icon = path.join(iconDir || dir, 'icon.png');
   const view = viewDir(dir);
-  const at = placeNotice({ zoom: z, near, avoid });
+  const at = placeNotice({ zoom: z, near });
   const win = new BrowserWindow({
     width: at.width, height: at.height, x: at.x, y: at.y,
     show: false, resizable: true, minimizable: false, maximizable: false, alwaysOnTop: true,

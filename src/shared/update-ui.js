@@ -9,12 +9,12 @@
 // Shared by both overlays (same copy in each program), with updater.js and consent.js.
 'use strict';
 
-const { BrowserWindow, ipcMain, screen, shell, dialog } = require('electron');
+const { BrowserWindow, ipcMain, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const updater = require('./updater');
 const consent = require('./consent');
-const { clearOf } = require('./dock');
+const place = require('./place');
 const cardwin = require('./cardwin');
 
 const EVERY_MS = 6 * 3600 * 1000;
@@ -22,9 +22,8 @@ const W = 400;
 
 function create(o) {
   // o: { dir (the program's assets/ - icon.png for the notice window), repo, app, version, title, userData, canInstall(), stageRoot(), installOpts() -> {appDir, keep,
-  //      launch, launchArgs, launchCwd}, previousDir(), cfg(), saveCfg(patch), near() -> DIP rect | null,
+  //      launch, launchArgs, launchCwd}, previousDir(), cfg(), saveCfg(patch), near() -> DIP rect | null (where it is asked from: the game window\n  //      while there and not minimized, or the dialog it is opened from; null: the primary monitor - place.js),
   //      page(msg), quit(), zoom() (optional: the overlay's text zoom - the window follows it),
-  //      avoid() -> DIP rects (optional: the overlays - this program's and the others' - to stay clear of),
   //      dev() (optional: this is a developer's copy - a git checkout) }
   // A developer's copy has no updates at all (user 2026-11-29: it may be run as the user's own overlay, and a
   // source copy must never take an update): no check, no timer, no window, nothing written to the settings it
@@ -72,10 +71,10 @@ function create(o) {
   // ------------------------------------------------------------------- the window
   // the same text size as the overlay (its zoom: game window size x 글자 작게/중간/크게)
   const zoom = () => { const z = o.zoom ? Number(o.zoom()) : 1; return z > 0.3 && z < 4 ? z : 1; };
-  // Over the game window, a third down - clear of the overlays (o.avoid: ours and the other
-  // program's; 1.9.2 / 1.6.2, it went under them); within the screen's work area, not the game
-  // window's (a small windowed game cut its bottom off). Its height follows the page (update.js
-  // reports the card's whole height whenever it changes); taller than the screen, its notes scroll.
+  // The dialogs' rule (place.js, user 2026-12-01): the middle of o.near() - where it was asked from (the game window,
+  // or the dialog it was opened from) - none: the middle of the primary monitor; within the screen's work area, not the
+  // game window's (a small windowed game cut its bottom off); not moved aside for the overlays. Its height follows the
+  // page (update.js reports the card's whole height whenever it changes); taller than the screen, its notes scroll.
   // Once the user has dragged it by its title line, only its size changes.
   // (2026-11-28) the card has room for its whole shadow now (cardwin.js): the placing below is the same as before,
   // on the rect the window had then (the card and 6 px around it, 14 in height - update.js), and the window is
@@ -86,16 +85,20 @@ function create(o) {
     if (!win || win.isDestroyed()) return;
     const z = zoom();
     if (Math.abs(win.webContents.getZoomFactor() - z) > 0.001) win.webContents.setZoomFactor(z);
-    const g = o.near() || screen.getPrimaryDisplay().workArea;
-    const a = screen.getDisplayMatching(g).workArea;
-    const w = Math.min(Math.round(W * z), a.width - 20);
-    const h = Math.min(Math.round(winH * z), a.height - 20);
-    const inArea = (x, y) => ({ x: Math.round(Math.max(a.x + 10, Math.min(x, a.x + a.width - w - 10))),
-      y: Math.round(Math.max(a.y + 10, Math.min(y, a.y + a.height - h - 10))), width: w, height: h });
-    if (moved) { const f = winToFrame(win.getBounds(), z); win.setBounds(frameToWin(inArea(f.x, f.y), z)); return; }
-    const want = inArea(g.x + (g.width - w) / 2, g.y + Math.max(10, (g.height - h) / 3));
-    win.setBounds(frameToWin(clearOf(want, o.avoid ? o.avoid() : [], a), z));
+    const want = place.center(W * z, winH * z, o.near);
+    if (moved) {
+      // dragged by the user: kept where it is, only inside the work area there
+      const f = winToFrame(win.getBounds(), z);
+      const a = place.areaOf(f);
+      const inArea = { x: Math.round(Math.max(a.x + 10, Math.min(f.x, a.x + a.width - want.width - 10))),
+        y: Math.round(Math.max(a.y + 10, Math.min(f.y, a.y + a.height - want.height - 10))), width: want.width, height: want.height };
+      win.setBounds(frameToWin(inArea, z));
+      return;
+    }
+    win.setBounds(frameToWin(want, z));
   }
+  // the update window's own card (P3: what it opens - the changed notice - opens over it); not open: o.near()
+  const anchorHere = () => (win && !win.isDestroyed() && win.isVisible() ? winToFrame(win.getBounds(), zoom()) : (o.near ? o.near() : null));
   // the overlay raises itself every 2 s (main.js raise); this, right after, keeps the window
   // above it (as the 차단·메모 window). -> whether it is up
   function keepTop() {
@@ -139,8 +142,8 @@ function create(o) {
   });
 
   // ------------------------------------------------------------------ 베타 받기 card
-  // What a beta means, then 취소 / 동의하고 켜기 (user 2026-11-28). A card like the update window: over the game a
-  // third down, clear of the overlays, kept above them, its shadow passing the mouse (cardwin.js). Closed = 취소.
+  // What a beta means, then 취소 / 동의하고 켜기 (user 2026-11-28). A card like the update window: in the middle of
+  // o.near() (place.js), kept above the overlays, its shadow passing the mouse (cardwin.js). Closed = 취소.
   let betaWin = null;
   let betaH = 220;
   let betaThrough = null;
@@ -149,13 +152,7 @@ function create(o) {
     if (!betaWin || betaWin.isDestroyed()) return;
     const z = zoom();
     if (Math.abs(betaWin.webContents.getZoomFactor() - z) > 0.001) betaWin.webContents.setZoomFactor(z);
-    const g = o.near() || screen.getPrimaryDisplay().workArea;
-    const a = screen.getDisplayMatching(g).workArea;
-    const w = Math.min(Math.round(BETA_W * z), a.width - 20);
-    const h = Math.min(Math.round(betaH * z), a.height - 20);
-    const want = { x: Math.round(Math.max(a.x + 10, Math.min(g.x + (g.width - w) / 2, a.x + a.width - w - 10))),
-      y: Math.round(Math.max(a.y + 10, Math.min(g.y + Math.max(10, (g.height - h) / 3), a.y + a.height - h - 10))), width: w, height: h };
-    betaWin.setBounds(cardwin.toWindow(clearOf(want, o.avoid ? o.avoid() : [], a), z));
+    betaWin.setBounds(cardwin.toWindow(place.center(BETA_W * z, betaH * z, o.near), z));
   }
   function betaCard() {
     if (betaWin && !betaWin.isDestroyed()) { betaWin.moveTop(); return; }
@@ -244,7 +241,7 @@ function create(o) {
       let answer = false;
       try {
         const dir = await updater.fetchNotice(i, path.join(o.stageRoot(), 'notice'));
-        answer = await consent.ask({ dir, title: `${o.title} — 바뀐 이용 안내`, mode: 'update', iconDir: o.dir, zoom: zoom(), avoid: o.avoid, near: o.near, seen: cfg().notice || 0 });
+        answer = await consent.ask({ dir, title: `${o.title} — 바뀐 이용 안내`, mode: 'update', iconDir: o.dir, zoom: zoom(), near: anchorHere, seen: cfg().notice || 0 });
       } catch (e) {
         st.phase = 'error';
         st.error = String((e && e.message) || e);
@@ -332,8 +329,9 @@ function create(o) {
       await updater.handOver({ dir, files: prev }, { version: pkg.version },
         { ...o.installOpts(), okFile, logFile, backupDir: path.join(o.stageRoot(), `declined-${o.version}`) });
     } catch (e) {
-      dialog.showErrorBox(`${o.title} — 되돌리기 실패`,
-        `이전 버전으로 되돌리지 못했습니다: ${(e && e.message) || e}\n이용 안내에 동의하지 않았으므로 이 버전은 켜지 않고 끝냅니다.`);
+      // (the OS's error box, over the game window - none: the OS's place, the primary monitor - place.js)
+      place.errorBox(`${o.title} — 되돌리기 실패`,
+        `이전 버전으로 되돌리지 못했습니다: ${(e && e.message) || e}\n이용 안내에 동의하지 않았으므로 이 버전은 켜지 않고 끝냅니다.`, o.near);
     }
     setTimeout(() => o.quit(), 300);
   }

@@ -3,19 +3,19 @@
 // text to paste when asking for help - the user name is already hidden) · 닫기. A 🪶 toast clicked opens it at its
 // entry. Same copy in both overlays.
 //
-// The card is the update window's frame (as 베타 받기 / AI 에이전트 연결): over the game window a third down, clear of
-// the overlays, kept above them (keepTop, from main.js raise), its shadow passing the mouse (cardwin.js), sized to
+// The card is the update window's frame (as 베타 받기 / AI 에이전트 연결): in the middle of where it was asked from (the game
+// window, the dialog it was opened from; none: the primary monitor - place.js), kept above the overlays (keepTop, from main.js raise), its shadow passing the mouse (cardwin.js), sized to
 // its whole height (cardsize.js) up to the screen - then the list scrolls; at the overlay's text zoom.
 'use strict';
 const path = require('path');
-const { BrowserWindow, ipcMain, screen, clipboard, shell } = require('electron');
+const { BrowserWindow, ipcMain, clipboard, shell } = require('electron');
 const cardwin = require('./cardwin');
-const { clearOf } = require('./dock');
+const placeLib = require('./place');
 
 const W = 520;
 const SHOW = 200;                     // entries read back
 
-// o: { log (applog.create), title, zoom(), near() -> the game window (DIP) | null, avoid() -> DIP rects,
+// o: { log (applog.create), title, zoom(), near() -> where it was asked from (DIP) | null (place.js),
 //      clipboard?, shell? (tests: stand-ins - never the user's own) }
 function create(o) {
   const clip = o.clipboard || clipboard;
@@ -38,13 +38,7 @@ function create(o) {
     if (!alive()) return;
     const z = zoom();
     if (Math.abs(win.webContents.getZoomFactor() - z) > 0.001) win.webContents.setZoomFactor(z);
-    const g = (o.near && o.near()) || screen.getPrimaryDisplay().workArea;
-    const a = screen.getDisplayMatching(g).workArea;
-    const w = Math.min(Math.round(W * z), a.width - 20);
-    const ht = Math.min(Math.round(h * z), a.height - 20);
-    const want = { x: Math.round(Math.max(a.x + 10, Math.min(g.x + (g.width - w) / 2, a.x + a.width - w - 10))),
-      y: Math.round(Math.max(a.y + 10, Math.min(g.y + Math.max(10, (g.height - ht) / 3), a.y + a.height - ht - 10))), width: w, height: ht };
-    win.setBounds(cardwin.toWindow(clearOf(want, o.avoid ? o.avoid() : [], a), z));
+    win.setBounds(cardwin.toWindow(placeLib.center(W * z, h * z, o.near || null), z));
   }
   // id: an entry to open and show (a 🪶 toast clicked)
   function open(id) {
