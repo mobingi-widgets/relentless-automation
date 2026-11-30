@@ -1,0 +1,350 @@
+// src/runner/runner.js + worker.js - the running cases of the first runner's test_stockpile.py, one for one, on a fake
+// connector (no game, no CLI - paid calls only ever reach the fake). Made-up stock.
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { createInterface } = require('node:readline');
+const { Plan, Counter, ALTER_RECIPES } = require('../src/runner/stockpile');
+const { Runner, End, Flag, makePlan, validateBudget } = require('../src/runner/runner');
+const { spawnWorker } = require('../src/runner/worker');
+const { MMError, GameError, payloadList } = require('../src/runner/connector');
+const RECIPES = require('../src/runner/recipes.json');
+
+const METAL = '금속 가공 시설';
+const TEXTILE = '옷감 가공 시설';
+const STEEL = { item: 'steel', quantity: 90, options: ['iron', 'iron-ore', 'coal'] };
+const CLOTH = { item: 'cloth', quantity: 72, options: ['cloth', 'cloth-wool', 'wool'] };
+const KIT_NAME = '전문 캠프파이어 키트';
+const KIT = { item: 'campfire-kit', quantity: 4, options: ['branch', 'log-plus', 'stone'] };
+const KIT_INPUTS = { 나뭇가지: 5, '상급 통나무+': 4, 돌멩이: 10 };
+const KIT_RECIPE = { kind: 'craft', per_work: 1, inputs: KIT_INPUTS };
+const LEATHER = { item: 'leather-plus', quantity: 3, options: ['tannin', 'leather', 'hide'] };
+const WING = '정령의 날개';
+const queue = (facility, display, completed, count = 7) =>
+  Array.from({ length: count }, () => ({ DisplayName: display, FacilityName: facility, IsCompleted: completed }));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const quiet = () => {};
+
+class FakeConnector {
+  constructor() {
+    this.WING = WING;
+    this.MMError = MMError;
+    this.GameError = GameError;
+    this.stock = new Counter({ 강철괴: 183, 철괴: 3, 석탄: 4 });
+    this.paid = 0;
+    this.works = [];
+    this.commands = [];
+  }
+  async who() { return '1000|test'; }
+  payloadList(data) { return Array.isArray(data) ? data : null; }
+  async call(command, body = null) {
+    if (command === 'get_activity') return {};
+    if (command === 'get_currencies') return [{ DisplayName: WING, Amount: 50 - this.paid * 5 }];
+    if (command === 'get_items') return [...this.stock].map(([name, count]) => ({ DisplayName: name, Count: count, Location: 'account_storage' }));
+    if (command === 'get_altering_works') return this.works;
+    if (command === 'get_alterable_items') return [{ DisplayName: body, Alterable: true }];
+    this.commands.push(command);
+    if (command === 'execute_altering') {
+      this.paid += 1;
+      this.works = queue(METAL, body.displayName, true, 1);
+      this.stock.subtract(RECIPES[body.displayName].inputs);
+      return { result: 'started' };
+    }
+    if (command === 'complete_altering_work') {
+      this.works = [];
+      this.stock.add(body.displayName, 3);
+      return { rewards: [] };
+    }
+    throw new Error(`unexpected ${command}`);
+  }
+}
+
+const start = (api, plan, budget, o = {}) =>
+  Runner.start(api, plan, budget, o.stop ?? new Flag(), o.resume ?? new Flag(), o.emit ?? quiet, { poll: o.poll ?? 5 });
+
+test('graceful stop leaves the current gather running and starts no new work', async () => {
+  const started = new Flag();
+  const release = new Flag();
+  class Gathering extends FakeConnector {
+    async call(command, body) {
+      if (command === 'get_gatherable_items') return [{ DisplayName: body, ToolOk: true }];
+      if (command === 'execute_gathering') {
+        this.commands.push(command);
+        this.paid += 1;
+        started.set();
+        if (!await release.wait(2000)) throw new Error('test did not complete gathering');
+        return { result: 'completed', gained: 100 };
+      }
+      return super.call(command, body);
+    }
+  }
+  const api = new Gathering();
+  api.stock.clear();
+  const stop = new Flag();
+  const runner = await start(api, new Plan([STEEL], RECIPES), 10, { stop });
+  const finished = runner.run();
+  let done = false;
+  finished.then(() => { done = true; });
+  assert.ok(await started.wait(1000));
+  stop.set();
+  await sleep(30);
+  assert.equal(done, false);
+  assert.equal(await runner.interrupt(), null);
+  assert.deepEqual(api.commands, ['execute_gathering']);
+  release.set();
+  assert.equal(await finished, '시나리오를 중지했습니다.');
+  assert.deepEqual(api.commands, ['execute_gathering']);
+  assert.equal(api.paid, 1);
+});
+
+test('force stop interrupts a blocking craft via the connector', async () => {
+  const started = new Flag();
+  const interrupted = new Flag();
+  class Crafting extends FakeConnector {
+    async call(command, body) {
+      if (command === 'get_craftable_items') return [{ DisplayName: body, Craftable: true }];
+      if (command === 'get_inventory') return { CurrentInventoryWeight: 5, MaxInventoryWeight: 100 };
+      if (command === 'execute_crafting') {
+        this.commands.push(command);
+        this.paid += 1;
+        started.set();
+        if (!await interrupted.wait(2000)) throw new Error('craft was not interrupted');
+        return { error: 'canceled' };
+      }
+      if (command === 'stop_action') { this.commands.push(command); interrupted.set(); return { message: 'Stopped' }; }
+      return super.call(command, body);
+    }
+  }
+  const api = new Crafting();
+  for (const [n, q] of Object.entries(KIT_INPUTS)) api.stock.add(n, q * 4);
+  const runner = await start(api, new Plan([KIT], { ...RECIPES, [KIT_NAME]: KIT_RECIPE }), 10);
+  const finished = runner.run();
+  assert.ok(await started.wait(1000));
+  runner.stop.set();
+  await runner.forceStop();
+  assert.equal(await finished, '시나리오를 중지했습니다.');
+  assert.deepEqual(api.commands, ['execute_crafting', 'stop_action']);
+  assert.equal(api.paid, 1);
+});
+
+test('manual tannin notice; resumes when real powder appears', async () => {
+  class Leather extends FakeConnector {
+    async call(command, body) {
+      if (command === 'execute_altering') {
+        const name = body.displayName;
+        this.paid += 1;
+        this.commands.push(name);
+        this.works = queue('가죽 가공 시설', name, true, 1);
+        this.stock.subtract(ALTER_RECIPES[name].inputs);
+        return { result: 'started' };
+      }
+      return super.call(command, body);
+    }
+  }
+  const api = new Leather();
+  api.stock.update({ 가죽: 3, 나뭇가지: 3 });
+  const messages = [];
+  const emit = (state, text) => { if (state === 'manual') { messages.push(text); api.stock.set('타닌 가루', 4); } };
+  const runner = await start(api, new Plan([LEATHER], RECIPES), 5, { emit, poll: 0 });
+  assert.equal(await runner.run(), '비축 목표를 달성했습니다.');
+  assert.deepEqual(messages, ['타닌 가루가 4개 부족합니다. 나뭇가지를 직접 분해해 주세요.']);
+  assert.deepEqual(api.commands, ['가죽+', 'complete_altering_work']);
+});
+
+test('fast gathering checks the waypoint gain and 콜헨 before chopping', async () => {
+  class Lumber extends FakeConnector {
+    constructor() { super(); this.town = '콜헨'; }
+    async call(command, body) {
+      if (command === 'get_gatherable_items') return [{ DisplayName: body, ToolOk: true }];
+      if (command === 'get_current_environment') return { GameSpaceDisplayName: this.town };
+      if (command === 'execute_gathering') {
+        const name = body.displayName;
+        this.commands.push(name);
+        this.stock.add(name, 1);
+        this.paid += 1;
+        return { result: 'completed', gained: 1 };
+      }
+      return super.call(command, body);
+    }
+  }
+  const api = new Lumber();
+  api.stock.update({ '상급 통나무+': 16, 돌멩이: 40 });
+  const plan = new Plan([{ ...KIT, gatherModes: { branch: 'fast' } }], { ...RECIPES, [KIT_NAME]: KIT_RECIPE });
+  const runner = await start(api, plan, 15);
+  let waypoint = await runner.choose();
+  assert.equal(waypoint.route, 'via');
+  assert.equal(runner.gatherDone(waypoint, await runner.snapshot()), false);
+  api.town = '던바튼';
+  await assert.rejects(runner.gather(waypoint), (e) => e instanceof End && /콜헨 도착/.test(e.message));
+  api.town = '콜헨';
+  waypoint = await runner.choose();
+  await runner.gather(waypoint);
+  assert.equal(runner.gatherDone(waypoint, await runner.snapshot()), true);
+  const log = await runner.choose();
+  assert.equal(log.name, '통나무');
+  assert.equal(runner.gatherDone(log, await runner.snapshot()), false);
+  await runner.gather(log);
+  api.stock.set('나뭇가지', 20);
+  assert.equal(runner.gatherDone(log, await runner.snapshot()), true);
+  assert.deepEqual(api.commands, ['상급 통나무+', '상급 통나무+', '통나무']);
+});
+
+test('craft uses the live recipe and chunks only when the facility requires it', async () => {
+  class Craft extends FakeConnector {
+    async call(command, body) {
+      if (command === 'get_craftable_items') {
+        return [{ DisplayName: KIT_NAME, Craftable: true, ProducedPerCraft: 1,
+          Ingredients: Object.entries(KIT_INPUTS).map(([n, q]) => ({ DisplayName: n, Required: q, Owned: 0 })) }];
+      }
+      if (command === 'get_inventory') return { CurrentInventoryWeight: 50, MaxInventoryWeight: 1000 };
+      if (command === 'execute_crafting') {
+        const count = body.craftCount;
+        this.commands.push([body.displayName, count]);
+        if (count > 2) return { error: 'invalid_count', maxCount: 2 };
+        this.paid += 1;
+        for (const [n, q] of Object.entries(KIT_INPUTS)) this.stock.add(n, -q * count);
+        this.stock.add(KIT_NAME, count);
+        return { result: 'completed', craftCount: count };
+      }
+      return super.call(command, body);
+    }
+  }
+  const api = new Craft();
+  for (const [n, q] of Object.entries(KIT_INPUTS)) api.stock.add(n, q * 4);
+  const plan = await makePlan(api, [KIT], RECIPES);
+  const runner = await start(api, plan, 10);
+  assert.equal(await runner.run(), '비축 목표를 달성했습니다.');
+  assert.deepEqual(api.commands, [[KIT_NAME, 4], [KIT_NAME, 2], [KIT_NAME, 2]]);
+  assert.equal(api.paid, 2);
+});
+
+test('the budget refuses more than 10,000 wings (and anything not a multiple of 5)', () => {
+  assert.equal(validateBudget(10000), 10000);
+  for (const bad of [10005, 7, -5, 1.5, '1000', null]) assert.throws(() => validateBudget(bad), /날개 한도/);
+});
+
+test('a small target registers once, then collects without more wings', async () => {
+  const api = new FakeConnector();
+  const progress = [];
+  const emit = (state, text, data) => { if (state === 'progress') progress.push(data.percent); };
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 5, { emit });
+  assert.equal(await runner.run(), '비축 목표를 달성했습니다.');
+  assert.deepEqual(api.commands, ['execute_altering', 'complete_altering_work']);
+  assert.deepEqual(progress, [98, 100]);
+  assert.equal(runner.initialWings, 50);
+  assert.equal(await runner.wings(), 45);
+});
+
+test('a zero budget sends no paid call', async () => {
+  const api = new FakeConnector();
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 0);
+  await assert.rejects(runner.run(), /날개 한도/);
+  assert.deepEqual(api.commands, []);
+});
+
+test('the budget counts attempts: 10 wings = two paid calls, never a third', async () => {
+  class Endless extends FakeConnector {
+    async call(command, body) {
+      if (command === 'execute_altering') {
+        this.commands.push(command);
+        this.paid += 1;
+        this.works = [];                 // never shows up: the plan keeps asking
+        return { result: 'started' };
+      }
+      return super.call(command, body);
+    }
+  }
+  const api = new Endless();
+  api.stock = new Counter({ 철괴: 30, 석탄: 40 });
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 900 }], RECIPES), 10);
+  await assert.rejects(runner.run(), /날개 한도/);
+  assert.deepEqual(api.commands, ['execute_altering', 'execute_altering']);
+});
+
+test('a live gather is interrupted only after a facility can be serviced', async () => {
+  const doneGathering = new Flag();
+  const stop = new Flag();
+  class Queue extends FakeConnector {
+    constructor() { super(); this.readingDuringGather = 0; this.gathering = false; }
+    async call(command, body) {
+      if (command === 'get_gatherable_items') return [{ DisplayName: body, ToolOk: true }];
+      if (command === 'get_altering_works') {
+        this.readingDuringGather += Number(this.gathering);
+        return [...queue(METAL, '강철괴', false), ...queue(TEXTILE, '옷감+', this.readingDuringGather >= 3)];
+      }
+      if (command === 'execute_gathering') {
+        this.commands.push(command);
+        this.gathering = true;
+        this.paid += 1;
+        if (!await doneGathering.wait(2000)) throw new Error('gathering was not interrupted');
+        throw new MMError('execute_gathering -> exit 3 (canceled)');
+      }
+      if (command === 'stop_action') { this.commands.push(command); doneGathering.set(); return { message: 'Stopped' }; }
+      if (command === 'complete_altering_work') { this.commands.push([command, body.displayName]); stop.set(); return { rewards: [] }; }
+      return super.call(command, body);
+    }
+  }
+  const api = new Queue();
+  api.stock.update({ 옷감: 42, 양털: 56 });
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 300 }, CLOTH], RECIPES), 5, { stop, poll: 10 });
+  await runner.run();
+  assert.ok(api.readingDuringGather >= 3);
+  assert.deepEqual(api.commands, ['execute_gathering', 'stop_action', ['complete_altering_work', '옷감+']]);
+});
+
+test('a dialogue pause resumes on free activity reads', async () => {
+  const api = new FakeConnector();
+  const events = [];
+  const runner = await start(api, new Plan([STEEL], RECIPES), 0, { emit: (state, text, data = {}) => events.push([state, data]), poll: 1 });
+  const answers = [{ dialogue: { IsWaitingForSelection: true } }, { dialogue: { IsWaitingForSelection: false } }];
+  runner.activity = async () => answers.shift();
+  await runner.pause('dialogue', true);
+  assert.deepEqual(events, [['blocked', { kind: 'dialogue', manual: false }], ['running', {}]]);
+});
+
+test('a changed character stops the run before any paid call', async () => {
+  const api = new FakeConnector();
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 50);
+  api.who = async () => '2090|other';
+  await assert.rejects(runner.run(), /캐릭터/);
+  assert.deepEqual(api.commands, []);
+});
+
+test('the worker speaks the old pipe: request line in, status lines, then ended with the measured spend', async () => {
+  const api = new FakeConnector();
+  const child = spawnWorker({ api, poll: 1 });
+  const lines = [];
+  createInterface({ input: child.stdout }).on('line', (l) => lines.push(JSON.parse(l)));
+  const closed = new Promise((r) => child.on('close', r));
+  child.stdin.write(`${JSON.stringify({ goals: [{ ...STEEL, quantity: 186 }], budget: 5 })}\n`);
+  await closed;
+  await sleep(5);
+  const ended = lines.at(-1);
+  assert.equal(ended.state, 'ended');
+  assert.equal(ended.text, '비축 목표를 달성했습니다.');
+  assert.equal(ended.spent, 5);
+  assert.equal(ended.attempts, 1);
+  assert.ok(lines.some((l) => l.state === 'progress' && l.percent === 100));
+});
+
+test('the worker refuses a budget it cannot read, before reading the game', async () => {
+  const api = new FakeConnector();
+  const child = spawnWorker({ api, poll: 1 });
+  const lines = [];
+  createInterface({ input: child.stdout }).on('line', (l) => lines.push(JSON.parse(l)));
+  const closed = new Promise((r) => child.on('close', r));
+  child.stdin.write(`${JSON.stringify({ goals: [STEEL], budget: 10005 })}\n`);
+  await closed;
+  await sleep(5);
+  assert.deepEqual(lines.map((l) => [l.state, l.spent]), [['ended', null]]);
+  assert.match(lines[0].text, /날개 한도/);
+  assert.deepEqual(api.commands, []);
+});
+
+test('payloadList: a bare list, the one list inside, or null', () => {
+  assert.deepEqual(payloadList([1]), [1]);
+  assert.deepEqual(payloadList({ items: [] }), []);
+  assert.equal(payloadList({ a: [], b: [] }), null);
+  assert.equal(payloadList({ ok: true }), null);
+});

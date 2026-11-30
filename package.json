@@ -2,7 +2,8 @@
   "name": "relentless-automation",
   "version": "0.1.0",
   "private": true,
+  "description": "극악무도한 자동화 — 마비노기 모바일 아이템 비축 시나리오 오버레이 (AI 커넥터, 정령의 날개 한도 안에서)",
   "main": "src/main.js",
-  "scripts": { "start": "electron .", "test": "node --test test/*.test.js && python -B -m unittest discover -s test && node test/page.js" },
-  "devDependencies": { "electron": "45.3.1" }
+  "scripts": { "start": "electron .", "test": "node --test test/*.test.js && node test/page.js" },
+  "devDependencies": { "@electron/fuses": "2.1.3", "@electron/packager": "20.3.0", "electron": "45.3.1" }
 }

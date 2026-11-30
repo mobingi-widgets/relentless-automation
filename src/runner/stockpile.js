@@ -1,0 +1,510 @@
+// stockpile.js - stockpile planning from the storages and the connector's per-facility altering queues.
+// A line-for-line port of the first runner's stockpile.py (user 2026-12-01: the app ships without Python). The plan is
+// pure except for the three questions it asks the game on the way - alterable / gatherable / craftable - which may be
+// async (the runner asks the connector), so next() and what calls them are async and ask lazily, in the same order.
+// test/parity checks this file against test/reference/stockpile.py on generated cases.
+'use strict';
+
+const QUEUE_LIMIT = 7;
+
+const PRODUCTS = {
+  steel: ['강철괴', { coal: '석탄', iron: '철괴', 'iron-ore': '철 광석' }],
+  cloth: ['옷감+', { wool: '양털', cloth: '옷감', 'cloth-wool': '양털' }],
+  'wood-plus': ['목재+', { sap: '나무 진액', wood: '목재', log: '통나무' }],
+  'leather-plus': ['가죽+', { tannin: '타닌 가루', leather: '가죽' }],
+  'upper-leather': ['상급 가죽', { tannin: '타닌 가루', 'leather-plus': '가죽+', leather: '가죽' }],
+  'upper-wood': ['상급 목재', { 'upper-log': '상급 통나무', sap: '나무 진액', 'wood-plus': '목재+', wood: '목재', log: '통나무' }],
+  'upper-cloth': ['상급 옷감', { 'upper-wool': '상급 양털', wool: '양털', 'cloth-plus': '옷감+', cloth: '옷감' }],
+  'alloy-steel': ['합금강괴', { copper: '동 광석', coal: '석탄', steel: '강철괴', iron: '철괴', 'iron-ore': '철 광석' }],
+  'campfire-kit': ['전문 캠프파이어 키트', { branch: '나뭇가지', 'log-plus': '상급 통나무+', stone: '돌멩이' }],
+  'grenade-part': ['마법 유탄 부품', { 'mana-herb': '마나 허브' }],
+};
+const CRAFT_ITEMS = new Set(['campfire-kit', 'grenade-part']);
+const GATHER = new Set(['coal', 'copper', 'iron-ore', 'wool', 'upper-wool', 'cloth-wool', 'sap', 'log', 'upper-log',
+  'tannin', 'branch', 'log-plus', 'stone', 'mana-herb']);
+// The catalog leaves this duration empty. Use the client recipe's base time for queue ordering.
+const BASE_SECONDS = { '상급 옷감': 14400 };
+const ALTER_RECIPES = {
+  목재: { inputs: { 통나무: 10 }, per_work: 3, seconds: 90, facility: '목재 가공 시설' },
+  '목재+': { inputs: { 목재: 3, '나무 진액': 4 }, per_work: 3, seconds: 1080, facility: '목재 가공 시설' },
+  가죽: { inputs: { 생가죽: 10 }, per_work: 3, seconds: 60, facility: '가죽 가공 시설' },
+  '가죽+': { inputs: { 가죽: 3, '타닌 가루': 4 }, per_work: 3, seconds: 960, facility: '가죽 가공 시설' },
+};
+const STONE_SOURCES = new Set(['석탄', '철 광석', '동 광석']);
+const BRANCH = '나뭇가지';
+const TANNIN = '타닌 가루';
+const COLHEN_WAYPOINT = '상급 통나무+';
+const COLHEN_LOG = '통나무';
+
+// Python's Counter: a missing key reads 0; plus() keeps only positive sums (Counter + Counter)
+class Counter extends Map {
+  constructor(init) {
+    super();
+    if (init) for (const [k, v] of init instanceof Map ? init : Object.entries(init)) this.set(k, v);
+  }
+  get(key) { return super.get(key) || 0; }
+  add(key, n) { this.set(key, this.get(key) + n); return this; }
+  update(other) { for (const [k, v] of other instanceof Map ? other : Object.entries(other)) this.add(k, v); return this; }
+  subtract(other) { for (const [k, v] of other instanceof Map ? other : Object.entries(other)) this.add(k, -v); return this; }
+  plus(other) {
+    const out = new Counter();
+    for (const [k, v] of this) if (v + other.get(k) > 0) out.set(k, v + other.get(k));
+    for (const [k, v] of other) if (!this.has(k) && v > 0) out.set(k, v);
+    return out;
+  }
+}
+
+const sorted = (items) => [...items].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+// tuple keys (arrays of numbers / booleans / strings), compared element by element like Python
+function cmpKey(a, b) {
+  for (let i = 0; i < a.length; i += 1) {
+    const x = typeof a[i] === 'boolean' ? +a[i] : a[i];
+    const y = typeof b[i] === 'boolean' ? +b[i] : b[i];
+    if (x < y) return -1;
+    if (x > y) return 1;
+  }
+  return 0;
+}
+const sortBy = (items, key) => [...items].sort((a, b) => cmpKey(key(a), key(b)));
+const minBy = (items, key) => {
+  let best;
+  let bestKey;
+  for (const item of items) {
+    const k = key(item);
+    if (best === undefined || cmpKey(k, bestKey) < 0) { best = item; bestKey = k; }
+  }
+  return best;
+};
+const floorDiv = (a, b) => Math.floor(a / b);
+
+const complete = (work) => !!(work.IsCompleted || work.State === 'Completed');
+const batches = (quantity, size) => floorDiv(Math.max(0, quantity) + size - 1, size);
+
+function compactDuration(seconds) {
+  for (const [unit, size] of [['d', 86400], ['h', 3600], ['m', 60]]) {
+    if (seconds >= size) return `${floorDiv(seconds, size)}${unit}`;
+  }
+  return `${seconds}s`;
+}
+
+const Action = (kind, name = '', count = 0, byproduct = '', route = '') => Object.freeze({ kind, name, count, byproduct, route });
+
+class Plan {
+  constructor(goals, recipes) {
+    this.goals = goals.map((goal) => ({ ...goal, options: goal.options.filter((o) => Object.hasOwn(PRODUCTS[goal.item][1], o)) }));
+    this.recipes = { ...ALTER_RECIPES, ...recipes };
+    const R = this.recipes;
+    this.names = {};
+    for (const [n, r] of Object.entries(R)) this.names[r.work ?? n] = n;
+    for (const n of Object.keys(R)) this.names[n] = n;
+    this.targets = new Map();
+    this.products = new Set();
+    this.crafts = new Set();
+    this.auto = new Map();
+    for (const goal of this.goals) {
+      const [name, options] = PRODUCTS[goal.item];
+      this.targets.set(name, Math.max(this.targets.get(name) ?? 0, goal.quantity));
+      this.products.add(name);
+      for (const o of goal.options) if (!GATHER.has(o)) this.products.add(options[o]);
+      if (!R[name]) throw new Error(`${name} 레시피를 확인할 수 없습니다.`);
+      if (R[name].kind === 'craft') {
+        this.crafts.add(name);
+        this.auto.set(name, this.alterInputs(name));
+        for (const n of this.auto.get(name)) this.products.add(n);
+      }
+    }
+    this.facilities = sorted(new Set([...this.products].filter((n) => !this.crafts.has(n)).map((n) => R[n].facility)));
+    this.order = this.producerOrder(this.products);
+    this.gatherModes = new Map();
+    this.gatherTannin = false;
+    for (const goal of this.goals) {
+      const options = PRODUCTS[goal.item][1];
+      if (goal.options.includes('tannin')) this.gatherTannin = true;
+      for (const [option, mode] of Object.entries(goal.gatherModes ?? {})) {
+        if (['stone', 'branch', 'sap', 'tannin', 'log'].includes(option) && goal.options.includes(option)) this.gatherModes.set(options[option], mode);
+      }
+    }
+    const sourceProducts = new Set(this.targets.keys());
+    if (this.gatherModes.size) for (const name of this.targets.keys()) for (const n of this.alterInputs(name)) sourceProducts.add(n);
+    this.sourceOrder = this.producerOrder(sourceProducts);
+    this.rawInputs = new Set(this.sourceOrder.flatMap((name) => Object.keys(R[name].inputs)));
+  }
+
+  alterInputs(name) {
+    const found = new Set();
+    const remaining = Object.keys(this.recipes[name].inputs);
+    while (remaining.length) {
+      const material = remaining.pop();
+      const recipe = this.recipes[material];
+      if (recipe && recipe.facility && !found.has(material)) {
+        found.add(material);
+        remaining.push(...Object.keys(recipe.inputs));
+      }
+    }
+    return found;
+  }
+
+  producerOrder(products) {
+    const order = [];
+    const checking = new Set();
+    const visit = (name) => {
+      if (checking.has(name)) throw new Error(`${name} 레시피의 재료 순환을 확인하세요.`);
+      if (order.includes(name)) return;
+      checking.add(name);
+      for (const material of sorted(Object.keys(this.recipes[name].inputs).filter((m) => products.has(m)))) visit(material);
+      checking.delete(name);
+      order.push(name);
+    };
+    for (const name of sorted(products)) visit(name);
+    return order.reverse();
+  }
+
+  // each distinct target has equal weight; only stock already held counts (exact, as the Python Fractions)
+  progress(stock) {
+    const parts = [...this.targets].map(([name, q]) => [BigInt(Math.min(stock.get(name), q)), BigInt(q)]);
+    const den = parts.reduce((d, [, q]) => d * q, 1n);
+    const num = parts.reduce((s, [a, q]) => s + a * (den / q), 0n);
+    return Number((100n * num) / (den * BigInt(this.targets.size)));
+  }
+
+  counts(works) {
+    const result = new Counter();
+    for (const work of works) {
+      const name = this.names[work.DisplayName];
+      if (name !== undefined && this.recipes[name] && this.recipes[name].facility) result.add(name, this.recipes[name].per_work);
+    }
+    return result;
+  }
+
+  needs(stock, usable, works, { sources = null, multiplier = 1 } = {}) {
+    const pending = this.counts(works);
+    let enabled = new Set(this.targets.keys());
+    let scavenged = new Set();
+    for (const goal of this.goals) {
+      const [name, options] = PRODUCTS[goal.item];
+      if (stock.get(name) >= this.targets.get(name)) continue;
+      for (const n of this.auto.get(name) ?? []) enabled.add(n);
+      for (const o of goal.options) (GATHER.has(o) ? scavenged : enabled).add(options[o]);
+    }
+    let order = this.order;
+    if (sources !== null) { order = this.sourceOrder; enabled = new Set(this.sourceOrder); scavenged = sources; }
+    const requirements = new Counter();
+    const needed = new Counter();
+    for (const name of order) {
+      if (!enabled.has(name)) continue;
+      const recipe = this.recipes[name];
+      const required = this.reserve(name, stock, usable, multiplier) + requirements.get(name);
+      needed.set(name, batches(required - usable.get(name) - pending.get(name), recipe.per_work));
+      for (const [material, count] of Object.entries(recipe.inputs)) requirements.add(material, count * needed.get(name));
+    }
+    const shortage = new Map();
+    for (const name of scavenged) {
+      if (requirements.get(name) > usable.get(name) + pending.get(name)) shortage.set(name, requirements.get(name) - usable.get(name) - pending.get(name));
+    }
+    return [needed, shortage];
+  }
+
+  gathering(stock, usable, works) {
+    const [needed, shortage] = this.needs(stock, usable, works);
+    let powder = 0;
+    for (const [name, count] of needed) powder += count * (this.recipes[name].inputs[TANNIN] ?? 0);
+    const missing = Math.max(0, powder - usable.get(TANNIN));
+    shortage.delete(TANNIN);
+    if (!missing) return [shortage, this.gatherModes, 0, 0];
+    // reserve the branches already required for the other stockpile goals
+    let reserved = 0;
+    for (const [name, count] of needed) reserved += count * (this.recipes[name].inputs[BRANCH] ?? 0);
+    const spare = Math.max(0, usable.get(BRANCH) - reserved);
+    const modes = new Map(this.gatherModes);
+    const estimate = batches(2 * missing, 3);
+    if (this.gatherTannin && spare < estimate && !shortage.has(BRANCH)) {
+      modes.set(BRANCH, modes.get(TANNIN) ?? 'direct');
+      shortage.set(BRANCH, reserved + estimate - usable.get(BRANCH));
+    }
+    return [shortage, modes, missing, spare];
+  }
+
+  reserve(name, stock, usable, multiplier = 1) {
+    const locked = stock.get(name) - usable.get(name);
+    return Math.max(0, (this.targets.get(name) ?? 0) * multiplier - locked);
+  }
+
+  canMake(name, quantity, stock, usable) {
+    return Object.entries(this.recipes[name].inputs).every(([m, per]) => usable.get(m) - this.reserve(m, stock, usable) >= per * quantity);
+  }
+
+  candidates(facility, stock, usable, works) {
+    const [needed] = this.needs(stock, usable, works);
+    const names = [...needed].filter(([name, count]) => count && this.recipes[name].facility === facility && this.canMake(name, 1, stock, usable)).map(([n]) => n);
+    return sortBy(names, (name) => [-this.workSeconds(name), name]);
+  }
+
+  workSeconds(name) { return this.recipes[name].seconds || BASE_SECONDS[name] || 0; }
+
+  readyCrafts(stock, usable, works) {
+    const [needed] = this.needs(stock, usable, works);
+    const out = new Map();
+    for (const name of sorted(this.crafts)) if (needed.get(name) && this.canMake(name, needed.get(name), stock, usable)) out.set(name, needed.get(name));
+    return out;
+  }
+
+  workOf(name) { return this.recipes[name].work ?? name; }
+
+  async next(stock, usable, works, alterable, gatherable, filling = false, craftable = null, atColhen = false, gatheringActive = false) {
+    if ([...this.targets].every(([name, count]) => stock.get(name) >= count)) return Action('done');
+    let running = false;
+    let fallback = null;
+    const queued = {};
+    for (const f of this.facilities) queued[f] = works.filter((w) => w.FacilityName === f);
+    const ready = this.crafts.size ? this.readyCrafts(stock, usable, works) : new Map();
+    const toCollect = new Set();
+    if (this.crafts.size || this.facilities.length > 1) {
+      const completed = this.facilities.flatMap((f) => queued[f]).filter(complete);
+      const earned = this.counts(completed);
+      if (earned.size) {
+        const left = works.filter((w) => !completed.includes(w));
+        const pStock = stock.plus(earned);
+        const pUsable = usable.plus(earned);
+        const projected = this.readyCrafts(pStock, pUsable, left);
+        const unlocked = new Map([...projected].filter(([n]) => !ready.has(n)));
+        for (const facility of this.facilities) {
+          if (queued[facility].length >= QUEUE_LIMIT || (gatheringActive && queued[facility].some((w) => !complete(w)))) continue;
+          for (const name of this.candidates(facility, pStock, pUsable, left)) {
+            if (!this.canMake(name, 1, stock, usable) && await alterable(this.workOf(name), true)) {
+              if (!unlocked.has(name)) unlocked.set(name, 1);
+            }
+          }
+        }
+        for (const [name, count] of unlocked) {
+          for (const [material, required] of Object.entries(this.recipes[name].inputs)) {
+            if (earned.get(material) && (this.recipes[material] ?? {}).facility !== this.recipes[name].facility &&
+                usable.get(material) - this.reserve(material, stock, usable) < required * count) toCollect.add(material);
+          }
+        }
+      }
+    }
+
+    let gatherPlan = null;
+    const plannedGather = async () => {
+      if (gatherPlan === null) gatherPlan = await this.gatherAction(stock, usable, works, gatherable, atColhen);
+      return gatherPlan[0];
+    };
+
+    for (const facility of this.facilities) {
+      const queue = queued[facility];
+      const live = queue.some((w) => !complete(w));
+      running = running || live;
+      const finished = queue.filter(complete);
+      let earned = new Counter();
+      if (finished.length) {
+        earned = this.counts(finished);
+        if ([...earned.keys()].some((k) => toCollect.has(k))) return Action('collect', finished[0].DisplayName);
+      }
+      const visiting = !gatheringActive && (filling === true || filling === facility);
+      if (live && !visiting) continue;
+      if (finished.length) {
+        const remaining = works.filter((w) => !finished.includes(w));
+        const refill = [];
+        for (const name of this.candidates(facility, stock.plus(earned), usable.plus(earned), remaining)) {
+          if (await alterable(this.workOf(name), true)) refill.push(name);
+        }
+        const reachesGoal = [...this.targets].some(([name, count]) => stock.get(name) < count && count <= stock.get(name) + earned.get(name));
+        const completesRun = reachesGoal && [...this.targets].every(([name, count]) => stock.get(name) + earned.get(name) >= count);
+        if (!live && (refill.length || completesRun || (reachesGoal && !gatheringActive))) return Action('collect', finished[0].DisplayName);
+        const projected = [stock.plus(earned), usable.plus(earned), remaining];
+        if (live && await this.addsLongWork(facility, refill, [stock, usable, works], projected, QUEUE_LIMIT - queue.length, finished.length, alterable)) {
+          let go = !!await plannedGather();
+          if (!go && craftable) for (const name of ready.keys()) if (await craftable(name)) { go = true; break; }
+          if (!go) {
+            for (const other of this.facilities) {
+              if (other !== facility && queued[other].length < QUEUE_LIMIT && (filling === true || queued[other].every(complete))) {
+                let any = false;
+                for (const name of this.candidates(other, stock, usable, works)) if (await alterable(this.workOf(name), false)) { any = true; break; }
+                if (any) { go = true; break; }
+              }
+            }
+          }
+          if (go) return Action('collect', finished[0].DisplayName);
+        }
+        if (!live && !gatheringActive && [...this.targets].some(([name, count]) => earned.get(name) && stock.get(name) < count)) {
+          fallback = Action('collect', finished[0].DisplayName);
+        }
+      }
+      if (!gatheringActive && queue.length < QUEUE_LIMIT) {
+        for (const product of this.candidates(facility, stock, usable, works)) {
+          const work = this.workOf(product);
+          if (await alterable(work, false)) return Action('alter', work);
+        }
+      }
+    }
+    for (const [name, count] of ready) if (craftable && await craftable(name)) return Action('craft', name, count);
+    const action = await plannedGather();
+    if (action) return action;
+    const [, optimized, powder, spareBranches] = gatherPlan;
+    if (fallback) return fallback;
+    if (powder && spareBranches >= batches(2 * powder, 3)) return Action('decompose', TANNIN, powder);
+    if (running) return Action('wait');
+    if (powder) return Action('stalled', TANNIN, powder);
+    return Action('stalled', optimized.keys().next().value ?? '');
+  }
+
+  async addsLongWork(facility, refill, current, projected, free, reclaimable, alterable) {
+    if (!refill.length) return false;
+    let longest = -Infinity;
+    for (const [name, recipe] of Object.entries(this.recipes)) {
+      if (this.products.has(name) && recipe.facility === facility) longest = Math.max(longest, this.workSeconds(name));
+    }
+    const product = refill[0];
+    if (this.workSeconds(product) < longest) return false;
+    const recipe = this.recipes[product];
+    const capacity = ([stock, usable, works], slots) => {
+      const needed = this.needs(stock, usable, works)[0].get(product);
+      const materials = Math.min(...Object.entries(recipe.inputs).map(([name, count]) => floorDiv(usable.get(name) - this.reserve(name, stock, usable), count)));
+      return Math.min(needed, materials, slots);
+    };
+    const before = free && await alterable(recipe.work ?? product, false) ? capacity(current, free) : 0;
+    return capacity(projected, free + reclaimable) > before;
+  }
+
+  async gatherAction(stock, usable, works, gatherable, atColhen) {
+    const [shortage, modes, powder, spareBranches] = this.gathering(stock, usable, works);
+    const optimized = new Map([...modes].filter(([m, mode]) => shortage.has(m) && (mode === 'optimal' || mode === 'fast')));
+    const details = [optimized, powder, spareBranches];
+    const colhenLogs = modes.get(COLHEN_LOG) === 'optimal';
+    let canRouteLogs = null;          // (Python: evaluated once, here - asked lazily below, same answer)
+    const routeLogs = async () => {
+      if (canRouteLogs === null) canRouteLogs = !colhenLogs || atColhen || !!await gatherable(COLHEN_WAYPOINT);
+      return canRouteLogs;
+    };
+    // Python computes can_route_logs eagerly before the loops: keep that order of asking
+    await routeLogs();
+
+    const atBestSite = (action) => {
+      if (!colhenLogs || action.name !== COLHEN_LOG) return action;
+      if (atColhen) return Action(action.kind, action.name, action.count, action.byproduct, 'colhen');
+      return Action('gather', COLHEN_WAYPOINT, usable.get(COLHEN_WAYPOINT) + 1, action.byproduct || COLHEN_LOG, 'via');
+    };
+
+    const routes = new Map();
+    for (const material of optimized.keys()) {
+      if (material === COLHEN_LOG) continue;
+      const useful = material === '돌멩이' ? [...STONE_SOURCES].filter((n) => this.rawInputs.has(n))
+        : [...this.rawInputs].filter((n) => n.startsWith('통나무') || n.includes(' 통나무'));
+      const route = new Set();
+      for (const name of sorted(useful)) if ((name !== COLHEN_LOG || canRouteLogs) && await gatherable(name)) route.add(name);
+      routes.set(material, route);
+      const action = this.byproductAction(material, route, stock, usable, works, false);
+      if (action) return [atBestSite(action), ...details];
+    }
+    const rest = sortBy([...shortage.keys()].filter((k) => !optimized.has(k)), (name) => [usable.get(name) > 0, -shortage.get(name), name]);
+    for (const material of rest) {
+      if (await gatherable(material)) {
+        const limit = material === BRANCH && powder ? usable.get(material) + shortage.get(material) : 0;
+        return [Action('gather', material, limit), ...details];
+      }
+    }
+    for (const [material, mode] of optimized) {
+      if (mode === 'fast' || material === COLHEN_LOG) {
+        if (atColhen && await gatherable(COLHEN_LOG)) return [Action('gather', COLHEN_LOG, 0, material, 'colhen'), ...details];
+        if (await gatherable(COLHEN_WAYPOINT) && await gatherable(COLHEN_LOG)) {
+          return [Action('gather', COLHEN_WAYPOINT, usable.get(COLHEN_WAYPOINT) + 1, material, 'via'), ...details];
+        }
+        continue;
+      }
+      const action = this.byproductAction(material, routes.get(material), stock, usable, works, true);
+      if (action) return [atBestSite(action), ...details];
+      if (material === BRANCH && powder && !routes.get(material).size && await gatherable(COLHEN_WAYPOINT)) {
+        return [Action('gather', COLHEN_WAYPOINT, 0, BRANCH), ...details];
+      }
+    }
+    return [null, ...details];
+  }
+
+  byproductAction(material, sources, stock, usable, works, allowExcess) {
+    if (!sources || !sources.size) return null;
+    const shortageAt = (multiplier) => this.needs(stock, usable, works, { sources, multiplier })[1];
+    let shortage = shortageAt(1);
+    if (allowExcess && !shortage.size) {
+      let low = 1;
+      let high = 2;
+      while (!shortageAt(high).size) { low = high; high *= 2; }
+      while (high - low > 1) {
+        const middle = floorDiv(high + low, 2);
+        if (shortageAt(middle).size) high = middle;
+        else low = middle;
+      }
+      shortage = shortageAt(high);
+    }
+    if (shortage.size) {
+      const source = minBy(shortage.keys(), (name) => [usable.get(name) > 0, -shortage.get(name), name]);
+      return Action('gather', source, usable.get(source) + shortage.get(source), material);
+    }
+    return null;
+  }
+
+  taskPath(action, stock, usable, works) {
+    let waitLabel = '가공 완료 대기 중';
+    if (action.kind === 'wait') {
+      const unfinished = works.filter((w) => !complete(w) && this.facilities.includes(w.FacilityName));
+      const shown = unfinished.find((w) => this.products.has(this.names[w.DisplayName])) ?? null;
+      if (unfinished.length) {
+        const facility = (shown ?? unfinished[0]).FacilityName;
+        const times = unfinished.filter((w) => w.FacilityName === facility).map((w) => w.RemainingSeconds);
+        if (times.every((s) => Number.isInteger(s) && s >= 0)) waitLabel += ` (${compactDuration(times.reduce((a, b) => a + b, 0))})`;
+      }
+      if (!shown) return [waitLabel];
+      action = Action('wait', shown.DisplayName);
+    }
+    const [needed] = this.needs(stock, usable, works);
+    const [shortage, , powder] = this.gathering(stock, usable, works);
+    const outputs = this.counts(works.filter(complete));
+    const material = action.byproduct || (this.names[action.name] ?? action.name);
+    let terminal = { alter: '가공 등록 중', collect: '수령 중', gather: '채집 중', craft: '제작 중', wait: waitLabel, decompose: '확보 대기 중' }[action.kind];
+    const step = (name, amount, label) => (amount ? `${name} (${amount.toLocaleString('en-US')}개) ${label}` : `${name} ${label}`);
+    const trace = (name) => {
+      if (name === material) return [name];
+      if (name === TANNIN && material === BRANCH && powder && this.gatherTannin) return [name, material];
+      if (this.products.has(name) && (action.kind !== 'gather' || needed.get(name))) {
+        for (const ingredient of Object.keys(this.recipes[name].inputs)) {
+          const path = trace(ingredient);
+          if (path.length) return [name, ...path];
+        }
+      }
+      return [];
+    };
+    let path = [];
+    for (const [name, target] of this.targets) {
+      if (stock.get(name) < target) {
+        const chain = trace(name);
+        if (chain.length) { path = chain; break; }
+      }
+    }
+    const labels = [];
+    for (const name of path.slice(0, -1)) {
+      const goal = Math.max(0, (this.targets.get(name) ?? 0) - stock.get(name));
+      const recipe = this.recipes[name];
+      const amount = goal || (recipe ? needed.get(name) * recipe.per_work + outputs.get(name) : powder);
+      const kind = this.crafts.has(name) ? '제작' : recipe ? '가공' : '확보';
+      labels.push(step(name, amount, kind));
+    }
+    let quantity = 0;
+    if (action.kind === 'gather') {
+      quantity = action.count ? Math.max(0, action.count - usable.get(action.name)) : (shortage.get(action.name) ?? 0);
+      if (material !== action.name) labels.push(step(material, shortage.get(material) ?? 0, '확보'));
+      if (action.route === 'via') terminal = '채집 · 콜헨 이동 중';
+    } else if (action.kind === 'collect') {
+      const facility = (this.recipes[material] ?? {}).facility;
+      quantity = this.counts(works.filter((w) => complete(w) && w.FacilityName === facility)).get(material);
+    } else if (action.kind === 'wait') {
+      quantity = this.counts(works.filter((w) => !complete(w))).get(material);
+    } else if (action.kind === 'decompose') {
+      quantity = action.count;
+    } else {
+      quantity = (action.count || 1) * this.recipes[material].per_work;
+    }
+    return [...labels, step(action.name, quantity, terminal)];
+  }
+}
+
+module.exports = { Plan, Action, Counter, PRODUCTS, CRAFT_ITEMS, GATHER, ALTER_RECIPES, QUEUE_LIMIT, BRANCH, TANNIN,
+  COLHEN_WAYPOINT, COLHEN_LOG, complete, batches, compactDuration };

@@ -1,17 +1,15 @@
 'use strict';
 
-const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
-const path = require('node:path');
+const runnerWorker = require('./runner/worker');
 
-function create(onStatus, spawnWorker = spawn) {
+// the scenario runner (src/runner/ - in this process since 1.0.0, no Python) behind a child-process-like pipe:
+// spawnWorker() -> { stdin, stdout, stderr, 'close' } (test/smoke.js hands in a stand-in)
+function create(onStatus, spawnWorker = () => runnerWorker.spawnWorker()) {
   let child = null;
   function start(goals, budget) {
     if (child || !goals.length) return false;
-    const worker = spawnWorker(process.env.MOBINGI_PYTHON || 'python', ['-u', '-B', path.join(__dirname, 'scenario_runner.py')], {
-      cwd: path.resolve(__dirname, '../..'), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
-    });
+    const worker = spawnWorker();
     child = worker;
     let result, error;
     createInterface({ input: worker.stdout }).on('line', (line) => {
