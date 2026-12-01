@@ -200,6 +200,9 @@ class Runner {
     throw new End('캐릭터나 접속 상태가 바뀌었습니다.', null, `시작 ${this.who} · 받은 값 ${first} · 다시 읽은 값 ${again}`);
   }
 
+  // the paid attempts so far (main.js keeps them for the agent channel's wings - not logged)
+  spend() { this.emit('spend', '', { attempts: this.attempts, billable: this.billableAttempts }); }
+
   read(command, body = null) { return this.api.call(command, body); }
 
   async rows(command, body = null) {
@@ -271,7 +274,7 @@ class Runner {
     }
     const finished = new Flag();
     if (this.stop.isSet()) throw new End('시나리오를 중지했습니다.');
-    if (paid) { this.attempts += 1; this.billableAttempts += 1; }
+    if (paid) { this.attempts += 1; this.billableAttempts += 1; this.spend(); }
     this.pending = finished;
     if (dispatched) dispatched.set();
     let result;
@@ -442,6 +445,7 @@ class Runner {
     if (result.error === 'invalid_count' && Number.isInteger(ceiling) && ceiling > 0 && ceiling < count) {
       // the connector refuses a count above the facility limit before spending wings
       this.billableAttempts -= 1;
+      this.spend();
       this.craftLimits[action.name] = ceiling;
       return;
     }
@@ -468,7 +472,7 @@ class Runner {
     for (;;) {
       try {
         const taken = Math.max(0, this.wingsBefore - await this.wings());
-        if (!taken) this.billableAttempts -= 1;
+        if (!taken) { this.billableAttempts -= 1; this.spend(); }
         return taken;
       } catch (error) {
         if (this.retryOf(error)?.code !== 'loading') throw error;

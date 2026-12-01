@@ -21,6 +21,7 @@ const scenarioModel = require('./scenario-model');
 const scenarioProcess = require('./scenario-process');
 const webhook = require('./webhook');
 const webhookUi = require('./webhook-ui');
+const agentCommands = require('./agent-commands');
 const alertsLib = require('./alerts');
 const updater = require('./shared/updater');
 const updateUi = require('./shared/update-ui');
@@ -38,8 +39,7 @@ const ICON = path.join(ASSETS, 'icon.png');
 const DEV = !app.isPackaged || fs.existsSync(path.join(__dirname, '..', '.git'));
 const DEV_PREVIEW = DEV && process.argv.includes('--dev-preview', 2);
 const SIZE = 48;
-const SCALE = { min: 70, max: 150, step: 10 };
-const scaleStep = (value, fallback = 100) => {
+const SCALE = { min: 70, max: 150, step: 10 };const scaleStep = (value, fallback = 100) => {
   const n = Number(value);
   return Number.isFinite(n) && n >= SCALE.min && n <= SCALE.max && n % SCALE.step === 0 ? n : fallback;
 };
@@ -68,6 +68,9 @@ let interactive = false;
 let testCursor;
 let workPath = [];
 let hooks = { hooks: [] };
+let runInfo = null;               // the run going on: { scenario, budget, by, startBalance, attempts, billable, percent, startedAt }
+let channel = null;               // the AI agent channel (shared/agent.js)
+let lastPause = null;             // the pause going on, for the channel's status: { kind, text, quiet, next, tries }
 let win, scenario, editor, webhooks, alerts, menu, tray, trayUi, tracker, dock, hit, lock, lockTip, updates, autostart, log, logUi, toast;
 const runner = scenarioProcess.create(onScenarioStatus, pageTest ? require('../test/smoke').spawnWorker : undefined);
 const file = (name) => path.join(app.getPath('userData'), name);
@@ -182,7 +185,13 @@ function startPreview() {
 function onScenarioStatus(info) {
   alerts?.status(info);
   if (info.state === 'progress') {
+    if (runInfo) runInfo.percent = info.percent;
     if (active) scenario?.publish({ type: 'scenario-progress', percent: info.percent });
+    return;
+  }
+  // the paid attempts so far (runner.js spend) - for the agent channel's wings, not logged
+  if (info.state === 'spend') {
+    if (runInfo) Object.assign(runInfo, { attempts: info.attempts, billable: info.billable });
     return;
   }
   if (Array.isArray(info.path)) {
@@ -207,6 +216,7 @@ function onScenarioStatus(info) {
     return;
   }
   if (info.state === 'ended') {
+    runInfo = null;
     setActive(false);
     if (quitting) app.quit();
     else notify({ text: `${info.text}${spent}`, level: 'info', log: entry?.id });
@@ -218,8 +228,73 @@ function onScenarioStatus(info) {
   retrying = blocked && info.kind === 'retry' && Number.isFinite(info.next) ? { next: info.next, tries: info.retry } : null;
   // a heavy bag's pause (runner.js weightPause): its text in the tooltip, kept up to date without a new toast (again)
   pauseNote = blocked && (info.kind === 'weight' || (info.kind === 'retry' && info.manual)) ? info.text : '';     // + a popup's kind (user 12-02)
+  lastPause = blocked ? { kind: info.kind === 'retry' && info.manual ? 'popup' : info.kind ?? null, text: info.text, quiet: !!info.quiet,
+    next: Number.isFinite(info.next) ? info.next : null, tries: info.retry ?? null } : null;
   publishActivity();
   if (blocked && !info.quiet && !(info.kind === 'retry' && info.retry > 1) && !info.again) notify({ text: info.text, level: 'action', log: entry?.id });
+}
+
+// a run from the 실행 확인 dialog (by null) or the agent channel (by = the agent's name): the same start, and an agent's
+// start says so in a toast and the app log (design §3.4)
+function startRun(entry, goals, budget, by, balance = null) {
+  if (active || runner.busy() || !entry) return false;
+  if (!runner.start(goals, budget)) return false;
+  runInfo = { scenario: { id: entry.id, name: entry.name }, budget, by, startBalance: balance, attempts: 0, billable: 0,
+    percent: null, startedAt: new Date().toISOString() };
+  alerts.start(entry.name);
+  setActive(true);
+  if (by) {
+    const text = `에이전트가 시작: ${entry.name} · 날개 최대 ${budget.toLocaleString('ko-KR')}개 · ${by}`;
+    notify({ text, level: 'info', log: log?.log('info', NAME, text)?.id });
+  }
+  return true;
+}
+
+// the AI agent channel (user 12-02, docs/agent-channel-design.md): always on - 127.0.0.1 standalone, or registered in the
+// mobingi-addon host (shared/agent.js decides). This app's commands: agent-commands.js.
+function startAgent() {
+  const agentLib = require('./shared/agent');
+  const stop = (force) => {
+    if (!runner.busy()) return;
+    if (!stopping) requestStop();                  // finish the current work
+    if (force && stopping !== 'force') requestStop();
+  };
+  channel = agentLib.create({ app: ID, name: NAME, version: app.getVersion(), dev: DEV,
+    log: (level, src, msg, detail) => log?.log(level, src, msg, ...(typeof detail === 'string' ? [detail] : [])),
+    applog: log, consent: () => (cfg.notice ?? 0) >= consent.noticeVersion(__dirname),
+    show: () => setShown(true), hide: () => setShown(false), updates, wings: wingBalance,
+    commands: agentCommands.create({ fail: agentLib.fail,
+      state: () => ({ active, busy: runner.busy(), blocked, stopping, needsResume, pause: lastPause, note: workNote,
+        workPath, percent: runInfo?.percent ?? null, scenario: runInfo?.scenario ?? null, startedAt: runInfo?.startedAt ?? null,
+        run: runInfo }),
+      scenarios: () => scenarios, saveScenarios,
+      start: (entry, budget, by, balance) => {
+        if (scenarios.selected !== entry.id) saveScenarios({ ...scenarios, selected: entry.id });
+        return startRun(entry, scenarioModel.activeGoals(entry), budget, by, balance);
+      },
+      stop, resume: () => runner.resume(),
+      hooks: () => hooks,
+      saveHooks: (next, note) => {
+        webhook.save(file('webhooks.json'), next);
+        hooks = next;
+        log?.log('info', NAME, `${note} · 에이전트`);
+      },
+      testHook: async (hook) => {
+        const result = await webhook.post(hook, webhook.message({ kind: 'test' }, NAME), (...args) => net.fetch(...args));
+        return result.ok ? { ok: true, text: SENT } : { ok: false, text: `보내지 못했습니다(${result.reason}).` };
+      },
+      balance: wingBalance }) });
+  channel.start();
+}
+
+// the wings held now (free get_currencies) - the agent start's 20 % rule
+async function wingBalance() {
+  if (pageTest) return 73000;
+  const api = require('./runner/connector').create();
+  const rows = api.payloadList(await api.call('get_currencies'));
+  const row = (rows ?? []).find((r) => r.DisplayName === api.WING);
+  if (!Number.isSafeInteger(row?.Amount)) throw new Error('정령의 날개 잔액을 읽지 못했습니다');
+  return row.Amount;
 }
 
 function saveScenarios(next) {
@@ -343,8 +418,7 @@ function menuItems() {
     { id: 'activate', type: 'item', label: stopping === 'force' ? '중단 요청 중' : stopping === 'finish' ? '강제 중단'
       : active && runner.busy() ? '현재 작업 후 중지' : active ? '중지' : '활성화', disabled: stopping === 'force' },
     { id: 'scenario-select', type: 'item', label: '시나리오 선택', disabled: runner.busy() },
-    { id: 'webhook', type: 'item', label: '웹훅 등록' },
-    ...(needsResume ? [{ id: 'resume', type: 'item', label: '인게임 팝업 닫고 재개' }] : []),
+    { id: 'webhook', type: 'item', label: '웹훅 등록' },    ...(needsResume ? [{ id: 'resume', type: 'item', label: '인게임 팝업 닫고 재개' }] : []),
     ...(DEV_PREVIEW && !active && !runner.busy() ? [{ id: 'preview', type: 'item', label: '시나리오 미리보기' }] : []),
     ...(DEV_PREVIEW && active && !runner.busy()
       ? [{ id: 'preview-blocked', type: 'toggle', label: '인게임 팝업 차단 미리보기', on: blocked }] : []),
@@ -514,11 +588,7 @@ async function start() {
   scenario = await scenarioWindow.create({ overlay: win, name: scenarioName(), title: `${NAME} — 시나리오`,
     webPreferences, under: keepToastsAndDialogsOnTop });
   editor = scenarioSettings.create({ overlay: win, gameRect, webPreferences, scale, read: () => scenarios, save: saveScenarios,
-    start: (goals, budget) => {
-      if (active || runner.busy()) return;
-      const name = scenarioName();
-      if (runner.start(goals, budget)) { alerts.start(name); setActive(true); }
-    } });
+    start: (goals, budget) => { startRun(selectedScenario(), goals, budget, null); } });
   startWebhooks();
   toast = toastUi.create({ title: NAME, source: NAME, gameRect, gameVisible: () => !!gameRect(), zoom: scale,
     always: true, under: keepDialogsOnTop, onLog: (id) => logUi.open(id), settings: () => cfg.toast,
@@ -536,6 +606,7 @@ async function start() {
   }
   createTray();
   startTracker(keys, refocus);
+  startAgent();
   updates.start();
   if (!DEV) {
     autostart.sync();
@@ -552,5 +623,5 @@ else {
 }
 app.on('before-quit', (event) => {
   if (runner.busy()) { event.preventDefault(); quitting = true; requestStop(); return; }
-  dock?.cancel(); hit?.stop(); tracker?.kill(); tray?.destroy(); log?.close();
+  channel?.stop(); dock?.cancel(); hit?.stop(); tracker?.kill(); tray?.destroy(); log?.close();
 });
