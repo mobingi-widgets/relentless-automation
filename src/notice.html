@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="notice-version" content="1">
+<meta name="notice-version" content="2">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'sha256-1PKXk10vqcNDlfz2MQiZE/spAWYa3siael28NmywQy0='">
 <title>극악무도한 자동화 — 이용 안내</title>
 <link rel="stylesheet" href="notice.css">
@@ -41,11 +41,11 @@
     </div>
     <div>
       <dt>이 PC</dt>
-      <dd>위젯 위치·잠금·알림·시나리오 설정, 안내 동의 기록, 앱 로그(30일)를 이 PC에 저장합니다.</dd>
+      <dd>위젯 위치·잠금·알림·시나리오 설정, 등록한 웹훅, 안내 동의 기록, 앱 로그(30일)를 이 PC에 저장합니다.</dd>
     </div>
     <div>
       <dt>외부 연결</dt>
-      <dd>설치본에서 GitHub로 새 버전을 확인합니다. 개발판에서는 업데이트 확인을 끕니다.</dd>
+      <dd>설치본에서 GitHub로 새 버전을 확인합니다. 개발판에서는 업데이트 확인을 끕니다. 웹훅을 등록하면 시나리오 알림을 디스코드로 보냅니다.</dd>
     </div>
   </dl>
 
@@ -70,9 +70,17 @@
     <li>시나리오가 도는 동안에는 다른 자동화(다른 프로그램·스크립트)로 같은 캐릭터를 움직이지 마세요. 서로 명령이 엇갈립니다.</li>
   </ul>
 
+  <h2>웹훅 알림</h2>
+  <ul>
+    <li>우클릭 메뉴 → <b>웹훅 등록</b>에 디스코드 웹훅을 넣고 켜 두면, 시나리오가 끝나거나 사람 손이 필요해 멈출 때 그 웹훅(discord.com)으로 알림을 보냅니다. 등록하지 않으면 아무것도 보내지 않습니다.</li>
+    <li>보내는 내용은 시나리오 이름, 결과(완료 · 멈춘 이유), 진행률, 쓴 정령의 날개 개수입니다. 캐릭터 이름과 보관처 재고는 보내지 않습니다.</li>
+    <li>멈춘 상태가 이어지면 10분마다 다시 보냅니다. 직접 누른 중지는 알리지 않습니다.</li>
+    <li>웹훅 주소는 <code>webhooks.json</code>에만 저장하고 앱 로그와 알림에는 남기지 않습니다. 주소를 아는 사람은 그 채널에 글을 올릴 수 있으니 남에게 보여 주지 마세요.</li>
+  </ul>
+
   <h2>이 PC에 저장하는 정보</h2>
   <ul>
-    <li><code>overlay.json</code>에 위젯 위치·잠금·알림 설정, 시나리오 이름·목표·선택 항목, 안내의 판·동의 시각을 저장합니다. 독립 앱의 설정 폴더는 <code>%APPDATA%\relentless-automation\</code>이며 개발판은 <code>relentless-automation-dev</code> 폴더를 사용합니다.</li>
+    <li><code>overlay.json</code>에 위젯 위치·잠금·알림 설정, 시나리오 이름·목표·선택 항목, 안내의 판·동의 시각을 저장합니다. 등록한 웹훅은 같은 폴더의 <code>webhooks.json</code>에 저장합니다. 독립 앱의 설정 폴더는 <code>%APPDATA%\relentless-automation\</code>이며 개발판은 <code>relentless-automation-dev</code> 폴더를 사용합니다.</li>
     <li><code>logs\</code>에 앱 동작과 오류를 30일간 보관합니다. 우클릭 메뉴 → <b>앱 로그 보기</b>에서 확인할 수 있습니다.</li>
     <li>설치본에서 <b>부팅 시 자동 실행</b>을 켜면 현재 사용자의 Windows 시작프로그램에 등록합니다. 기본값은 꺼짐입니다.</li>
   </ul>

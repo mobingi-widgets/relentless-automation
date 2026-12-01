@@ -49,7 +49,7 @@ async function capture(window, name) {
   fs.writeFileSync(path.join(process.env.RELENTLESS_CAPTURE, `${name}.png`), image.toPNG());
 }
 
-async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip, scenario, editor, createTray, scenarioStatus, logEntries }) {
+async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip, scenario, editor, webhooks, createTray, scenarioStatus, logEntries }) {
   const devPreview = path.basename(process.env.RELENTLESS_CAPTURE) === 'dev-preview';
   class TestTray extends EventEmitter {
     constructor(image) { super(); assert.equal(image.isEmpty(), false); }
@@ -135,7 +135,7 @@ async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip
     return copy.includes('자동 잠금') && copy;
   }, 'menu content');
   for (const label of expected) assert.ok(labels.includes(label), labels);
-  const groups = ['극악무도한 자동화', '활성화', '시나리오 선택', ...(devPreview ? ['시나리오 미리보기'] : []),
+  const groups = ['극악무도한 자동화', '활성화', '시나리오 선택', '웹훅 등록', ...(devPreview ? ['시나리오 미리보기'] : []),
     '|', '위젯 숨기기', '배율', '자동 잠금', '알림', '|', '업데이트', '|', '아이콘'];
   assert.deepEqual(await menuPage(`Array.from(document.querySelectorAll('#rows > *'), row =>
     row.classList.contains('sep') ? '|' : row.classList.contains('bar') ? '아이콘' : row.querySelector('.label').textContent)`), groups);
@@ -374,6 +374,37 @@ async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip
   await until(() => cfg().scale === 120 && zoomIs(win, 1.2), 'common stepper changes the scale');
   assert.equal(JSON.parse(fs.readFileSync(path.join(process.env.RELENTLESS_PAGE_TEST, 'overlay.json'), 'utf8')).scale, 120);
   setScale(100);
+
+  // 웹훅 등록 (user 2026-12-01): over the game window's middle; + 추가 → 디스코드; the address hidden until 보기; a wrong
+  // address is refused with no address in the text; 시험 보내기 (no network in a page test); 저장 → webhooks.json only
+  native('웹훅 등록').click();
+  const hookWin = await until(() => webhooks.window()?.isVisible() && !webhooks.window().webContents.isLoading() && webhooks.window(), 'webhook dialog');
+  const hookPage = (js) => hookWin.webContents.executeJavaScript(js);
+  assertCentered(hookWin, g);
+  await until(() => hookPage("!document.querySelector('#empty').hidden && document.querySelector('#add-menu').children.length === 1"), 'webhook dialog empty');
+  await hookPage("document.querySelector('#add').click(); document.querySelector('#add-menu button').click()");
+  assert.deepEqual(await hookPage("[document.querySelector('#type').textContent, document.querySelector('#url').type, document.querySelectorAll('.hook-row').length]"),
+    ['디스코드', 'password', 1]);
+  const typeIn = (id, value) => hookPage(`(() => { const e = document.querySelector('${id}'); e.value = ${JSON.stringify(value)}; e.dispatchEvent(new Event('input')); })()`);
+  await typeIn('#url', 'https://example.com/hook');
+  await hookPage("document.querySelector('#save').click()");
+  await until(() => hookPage("document.querySelector('#status').textContent.includes('디스코드 웹훅 주소')"), 'a wrong address is refused');
+  assert.equal(await hookPage("document.querySelector('#status').textContent.includes('example.com')"), false);
+  const hookUrl = `https://discord.com/api/webhooks/123456789012345678/${'a'.repeat(68)}`;
+  await typeIn('#url', hookUrl);
+  await typeIn('#name', '길드 알림');
+  await hookPage("document.querySelector('#reveal').click()");
+  assert.equal(await hookPage("document.querySelector('#url').type"), 'text');
+  await hookPage("document.querySelector('#test').click()");
+  await until(() => hookPage("document.querySelector('#test-status').classList.contains('ok')"), 'test send answered');
+  await capture(hookWin, 'webhooks');
+  await hookPage("document.querySelector('#save').click()");
+  await until(() => !webhooks.window(), 'webhook dialog saved and closed');
+  const savedHooks = JSON.parse(fs.readFileSync(path.join(process.env.RELENTLESS_PAGE_TEST, 'webhooks.json'), 'utf8'));
+  assert.deepEqual(savedHooks.hooks.map((h) => [h.type, h.name, h.url, h.on]), [['discord', '길드 알림', hookUrl, true]]);
+  assert.equal(fs.readFileSync(path.join(process.env.RELENTLESS_PAGE_TEST, 'overlay.json'), 'utf8').includes('discord.com'), false);
+  assert.ok(!logEntries().some((entry) => JSON.stringify(entry).includes('discord.com')), 'no address in the app log');
+
   let settingsPage = await openSettings();
   assertCentered(editor.window(), g);
   await until(() => settingsPage("document.querySelector('#scenarios').value === '강철괴 800 비축'"), 'scenario picker initialized');

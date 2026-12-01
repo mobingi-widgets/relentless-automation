@@ -7,7 +7,7 @@ const { createInterface } = require('node:readline');
 
 const pageTest = process.env.RELENTLESS_PAGE_TEST;
 if (pageTest) require('./shared/offscreen').install();
-const { app, BrowserWindow, ipcMain, nativeImage, screen, Tray } = require('electron');
+const { app, BrowserWindow, ipcMain, nativeImage, net, screen, Tray } = require('electron');
 const consent = require('./shared/consent');
 const ctxmenu = require('./shared/ctxmenu');
 const dockLib = require('./shared/dock');
@@ -19,6 +19,9 @@ const scenarioWindow = require('./scenario-window');
 const scenarioSettings = require('./scenario-settings-ui');
 const scenarioModel = require('./scenario-model');
 const scenarioProcess = require('./scenario-process');
+const webhook = require('./webhook');
+const webhookUi = require('./webhook-ui');
+const alertsLib = require('./alerts');
 const updater = require('./shared/updater');
 const updateUi = require('./shared/update-ui');
 const toastUi = require('./shared/toast-ui');
@@ -61,7 +64,8 @@ let hidden = false;
 let interactive = false;
 let testCursor;
 let workPath = [];
-let win, scenario, editor, menu, tray, trayUi, tracker, dock, hit, lock, lockTip, updates, autostart, log, logUi, toast;
+let hooks = { hooks: [] };
+let win, scenario, editor, webhooks, alerts, menu, tray, trayUi, tracker, dock, hit, lock, lockTip, updates, autostart, log, logUi, toast;
 const runner = scenarioProcess.create(onScenarioStatus, pageTest ? require('../test/smoke').spawnWorker : undefined);
 const file = (name) => path.join(app.getPath('userData'), name);
 const cursor = () => testCursor ?? screen.getCursorScreenPoint();
@@ -170,6 +174,7 @@ function startPreview() {
 }
 
 function onScenarioStatus(info) {
+  alerts?.status(info);
   if (info.state === 'progress') {
     if (active) scenario?.publish({ type: 'scenario-progress', percent: info.percent });
     return;
@@ -235,7 +240,30 @@ function resetPosition() {
   place();
 }
 
-const markHealthy = () => { if (!DEV) updater.markHealthy(file('update-ok.json'), app.getVersion()); };
+// 웹훅 알림 (user 2026-12-01): webhooks.json beside overlay.json; alerts.js decides when, webhook.js what and where.
+// No address in the app log: a failure names the hook and the HTTP status.
+const SENT = '보냈습니다. 디스코드 채널을 확인해 주세요.';
+const postAlert = (event) => pageTest ? Promise.resolve(null) : webhook.sendAll(hooks.hooks, event, { app: NAME,
+  fetch: (...args) => net.fetch(...args), fail: (name, reason) => log?.log('warn', NAME, `웹훅 「${name}」 보내기 실패 (${reason})`) });
+
+function startWebhooks() {
+  hooks = webhook.load(file('webhooks.json'));
+  alerts = alertsLib.create({ deliver: postAlert });
+  setInterval(() => alerts.tick(), 15000).unref();
+  webhooks = webhookUi.create({ gameRect, webPreferences, scale, read: () => hooks,
+    save: (next) => {
+      webhook.save(file('webhooks.json'), next);
+      hooks = next;
+      log?.log('info', NAME, `웹훅 ${next.hooks.length}개 저장 (사용 ${next.hooks.filter((hook) => hook.on).length}개)`);
+    },
+    test: async (hook) => {
+      if (pageTest) return { ok: true, text: SENT };
+      const result = await webhook.post(hook, webhook.message({ kind: 'test' }, NAME), (...args) => net.fetch(...args));
+      return result.ok ? { ok: true, text: SENT } : { ok: false, text: `보내지 못했습니다(${result.reason}). 주소를 확인해 주세요.` };
+    } });
+}
+
+const markHealthy =() => { if (!DEV) updater.markHealthy(file('update-ok.json'), app.getVersion()); };
 const askNotice = (mode) => consent.ask({ dir: __dirname, iconDir: ASSETS, title: `${NAME} — 이용 안내`,
   mode, seen: cfg.notice || 0, near: gameRect, zoom: scale(), onShown: markHealthy });
 
@@ -244,6 +272,7 @@ function keepDialogsOnTop() {
   consent.keepTop();
   logUi?.keepTop();
   editor?.keepTop();
+  webhooks?.keepTop();
 }
 
 function keepToastsAndDialogsOnTop() {
@@ -270,7 +299,7 @@ function sampleWorkTip(point) {
   if (!active) return;
   const { x, y, width, height } = win.getBounds();
   const overWidget = point.x >= x && point.x < x + width && point.y >= y && point.y < y + Math.min(width, height);
-  const canShow = overWidget && win.isVisible() && !dock?.active() && !menu?.isOpen() && !editor?.isOpen() &&
+  const canShow = overWidget && win.isVisible() && !dock?.active() && !menu?.isOpen() && !editor?.isOpen() && !webhooks?.isOpen() &&
     !logUi?.window()?.isVisible();
   const status = stopping === 'finish' ? '종료 예정 · 한 번 더 누르면 강제 중단' : stopping === 'force'
     ? stopWarning || '현재 작업 중단 요청 중' : blocked ? '작업 일시 중지' : '';
@@ -285,6 +314,7 @@ function menuItems() {
     { id: 'activate', type: 'item', label: stopping === 'force' ? '중단 요청 중' : stopping === 'finish' ? '강제 중단'
       : active && runner.busy() ? '현재 작업 후 중지' : active ? '중지' : '활성화', disabled: stopping === 'force' },
     { id: 'scenario-select', type: 'item', label: '시나리오 선택', disabled: runner.busy() },
+    { id: 'webhook', type: 'item', label: '웹훅 등록' },
     ...(needsResume ? [{ id: 'resume', type: 'item', label: '인게임 팝업 닫고 재개' }] : []),
     ...(DEV_PREVIEW && !active && !runner.busy() ? [{ id: 'preview', type: 'item', label: '시나리오 미리보기' }] : []),
     ...(DEV_PREVIEW && active && !runner.busy()
@@ -309,7 +339,7 @@ function menuItems() {
 function menuAct(id, option) {
   if (id === 'scale') {
     const next = scaleStep(option, cfg.scale);
-    if (next !== cfg.scale) { saveCfg({ scale: next }); place(); editor?.place(); }
+    if (next !== cfg.scale) { saveCfg({ scale: next }); place(); editor?.place(); webhooks?.place(); }
     return true;
   }
   if (id.startsWith('upd-')) return updates.menuAct(id);
@@ -317,6 +347,7 @@ function menuAct(id, option) {
   if (id === 'autostart') return !DEV && (option === 'on' || option === 'off') && autostart.set(option === 'on');
   if (id === 'activate') setImmediate(toggleActivity);
   if (id === 'scenario-select' && !runner.busy()) setImmediate(() => { lockTip?.show(null); editor.open(); });
+  if (id === 'webhook') setImmediate(() => { lockTip?.show(null); webhooks.open(); });
   if (id === 'resume' && needsResume) runner.resume();
   if (id === 'preview' && DEV_PREVIEW && !active && !runner.busy()) startPreview();
   if (id === 'preview-blocked' && DEV_PREVIEW && active && !runner.busy()) { blocked = !blocked; publishActivity(); return true; }
@@ -344,6 +375,7 @@ function createTray(TrayType = Tray) {
 }
 
 function openMenu() {
+  alerts?.confirm();      // the user is here: an ended run's 중단 alert stops repeating (a pause goes on until it clears)
   lockTip?.show(null);
   const { x, y } = cursor();
   menu ??= ctxmenu.create();
@@ -364,7 +396,8 @@ function createWindow(keys, refocus) {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
   lock = lockLib.create({ win, zoom: overlayZoom, enabled: () => cfg.lock === true, save: (on) => saveCfg({ lock: on }),
-    appMode: () => hidden, blocked: () => active || dock?.active() || menu?.isOpen() || logUi?.window()?.isVisible() || editor?.isOpen(),
+    appMode: () => hidden, blocked: () => active || dock?.active() || menu?.isOpen() || logUi?.window()?.isVisible() || editor?.isOpen() ||
+      webhooks?.isOpen(),
     opacity: () => 1, side: () => cfg.dock === 'left' ? 'left' : 'right',
     toPage: (data) => { send(data); scenario?.setDim(data.dim); } });
   hit = hitpoll.create({ win, zoom: overlayZoom, cursor, hold: () => dock?.active(),
@@ -452,7 +485,12 @@ async function start() {
   scenario = await scenarioWindow.create({ overlay: win, name: scenarioName(), title: `${NAME} — 시나리오`,
     webPreferences, under: keepToastsAndDialogsOnTop });
   editor = scenarioSettings.create({ overlay: win, gameRect, webPreferences, scale, read: () => scenarios, save: saveScenarios,
-    start: (goals, budget) => { if (!active && !runner.busy() && runner.start(goals, budget)) setActive(true); } });
+    start: (goals, budget) => {
+      if (active || runner.busy()) return;
+      const name = scenarioName();
+      if (runner.start(goals, budget)) { alerts.start(name); setActive(true); }
+    } });
+  startWebhooks();
   toast = toastUi.create({ title: NAME, source: NAME, gameRect, gameVisible: () => !!gameRect(), zoom: scale,
     always: true, under: keepDialogsOnTop, onLog: (id) => logUi.open(id), settings: () => cfg.toast,
     save: (patch) => saveCfg({ toast: { ...cfg.toast, ...patch } }) });
@@ -463,7 +501,7 @@ async function start() {
   if (pageTest) {
     await require('../test/smoke').run({ win, lock, dock, cfg: () => cfg, cursor: (point) => { testCursor = point; },
       setGame: (rect) => { game = { found: true, rect }; place(); }, menu: () => menu?.window(), toast: toast.window,
-      lockTip: () => lockTip?.window(), scenario: scenario.window(), editor, createTray,
+      lockTip: () => lockTip?.window(), scenario: scenario.window(), editor, webhooks, createTray,
       scenarioStatus: onScenarioStatus, logEntries: () => log.recent() });
     return;
   }

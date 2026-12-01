@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'">
+<title>웹훅 등록</title>
+<link rel="stylesheet" href="shared/update.css">
+<link rel="stylesheet" href="scenario-settings.css">
+<link rel="stylesheet" href="webhooks.css">
+<script src="webhooks.js" defer></script>
+</head>
+<body>
+<main id="card">
+  <h1>웹훅 등록</h1>
+  <p class="muted" id="lead">시나리오가 끝나거나 사람 손이 필요해 멈추면 알립니다.</p>
+  <div id="columns">
+    <section id="list-panel" aria-labelledby="list-heading">
+      <h2 id="list-heading">알림 받을 곳</h2>
+      <div id="hook-list" role="listbox" aria-labelledby="list-heading"></div>
+      <div id="add-wrap">
+        <button id="add" type="button" class="ghost" aria-haspopup="menu" aria-expanded="false">+ 추가</button>
+        <div id="add-menu" role="menu" hidden></div>
+      </div>
+    </section>
+    <section id="detail" aria-live="polite">
+      <p id="empty" class="muted">왼쪽 아래 <b>+ 추가</b>로 알림 받을 곳을 추가하세요.</p>
+      <div id="form" hidden>
+        <div class="fields">
+          <span>유형</span><span id="type"></span>
+          <label for="name">이름</label>
+          <input id="name" type="text" maxlength="40" autocomplete="off" spellcheck="false">
+          <label for="url">웹훅 주소</label>
+          <div id="url-wrap">
+            <input id="url" type="password" autocomplete="off" spellcheck="false" placeholder="https://discord.com/api/webhooks/…">
+            <button id="reveal" type="button" class="ghost" aria-pressed="false">보기</button>
+          </div>
+        </div>
+        <p class="muted" id="help">디스코드 채널 설정 → 연동 → 웹후크에서 <b>웹후크 URL 복사</b>로 받은 주소를 붙여 넣으세요.</p>
+        <div id="hook-actions">
+          <button id="test" type="button" class="ghost">시험 보내기</button>
+          <span id="test-status" class="grow" role="status"></span>
+          <button id="remove" type="button" class="ghost">삭제</button>
+        </div>
+      </div>
+    </section>
+  </div>
+  <div id="row">
+    <span id="status" class="grow" role="status"></span>
+    <button id="cancel" type="button" class="ghost">취소</button>
+    <button id="save" type="button" class="primary green">저장</button>
+  </div>
+</main>
+</body>
+</html>
