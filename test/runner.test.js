@@ -35,6 +35,7 @@ class FakeConnector {
     this.paid = 0;
     this.works = [];
     this.commands = [];
+    this.bag = 10;               // the bag in % of 100
   }
   async who() { return '1000|test'; }
   payloadList(data) { return Array.isArray(data) ? data : null; }
@@ -43,6 +44,7 @@ class FakeConnector {
     if (command === 'get_currencies') return [{ DisplayName: WING, Amount: 50 - this.paid * 5 }];
     if (command === 'get_items') return [...this.stock].map(([name, count]) => ({ DisplayName: name, Count: count, Location: 'account_storage' }));
     if (command === 'get_altering_works') return this.works;
+    if (command === 'get_inventory') return { CurrentInventoryWeight: this.bag, MaxInventoryWeight: 100 };
     if (command === 'get_alterable_items') return [{ DisplayName: body, Alterable: true }];
     this.commands.push(command);
     if (command === 'execute_altering') {
@@ -62,7 +64,7 @@ class FakeConnector {
 
 const start = (api, plan, budget, o = {}) =>
   Runner.start(api, plan, budget, o.stop ?? new Flag(), o.resume ?? new Flag(), o.emit ?? quiet,
-    { poll: o.poll ?? 5, retryCharged: o.retryCharged ?? [1, 2, 3], retryFree: o.retryFree ?? 1 });
+    { poll: o.poll ?? 5, retryCharged: o.retryCharged ?? [1, 2, 3], retryFree: o.retryFree ?? 1, weightPoll: o.weightPoll ?? 1 });
 
 test('graceful stop leaves the current gather running and starts no new work', async () => {
   const started = new Flag();
@@ -469,7 +471,7 @@ test('a paid refusal that took wings counts toward the limit: the limit still en
 });
 
 test('other refusals end with Korean; an unknown code says so, its text only in the detail', async () => {
-  for (const [error, expected] of [['overweight', /가방이 너무 무겁습니다/], ['brand_new_code', /게임이 요청을 거절했습니다/]]) {
+  for (const [error, expected] of [['not_in_field', /집 안에서는 할 수 없습니다/], ['brand_new_code', /게임이 요청을 거절했습니다/]]) {
     const api = new NotReady(1, error);
     const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 5, { poll: 1 });
     await assert.rejects(runner.run(), (e) => expected.test(e.message) && !ENGLISH.test(e.message.replace(error, '')) &&
@@ -525,4 +527,116 @@ test('payloadList: a bare list, the one list inside, or null', () => {
   assert.deepEqual(payloadList({ items: [] }), []);
   assert.equal(payloadList({ a: [], b: [] }), null);
   assert.equal(payloadList({ ok: true }), null);
+});
+
+// the bag (user 12-01): HEAVY 90 % no gathering, FULL 95 % (or overweight) a red pause until under 90 %
+const until = async (check, ms = 2000) => {
+  const end = Date.now() + ms;
+  while (!check()) { if (Date.now() > end) throw new Error('timed out'); await sleep(2); }
+};
+
+test('bag at 95 % or more: a red pause (no paid call), shown again as the percent changes, gone under 90 %', async () => {
+  const api = new FakeConnector();
+  api.bag = 96.4;
+  const events = [];
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 5,
+    { emit: (state, text, data = {}) => events.push({ state, text, ...data }), poll: 1 });
+  const finished = runner.run();
+  await until(() => events.some((e) => e.kind === 'weight'));
+  api.bag = 0;                  // a loading game's zeros: ignored
+  await sleep(10);
+  api.bag = 92.2;
+  await until(() => events.filter((e) => e.kind === 'weight').length === 2);
+  assert.deepEqual(api.commands, []);
+  api.bag = 89.9;
+  assert.equal(await finished, '비축 목표를 달성했습니다.');
+  assert.deepEqual(events.filter((e) => e.kind === 'weight').map((e) => [e.state, e.text, e.manual, e.again]), [
+    ['blocked', '가방 무게 96% · 90% 아래로 줄이면 다시 진행합니다.', false, false],
+    ['blocked', '가방 무게 92% · 90% 아래로 줄이면 다시 진행합니다.', false, true]]);
+  assert.ok(events.some((e) => e.state === 'running' && e.resumed));
+  assert.equal(api.paid, 1);
+});
+
+test('an overweight answer pauses as at 95 % - not a refusal, not an end', async () => {
+  class Over extends FakeConnector {
+    async call(command, body) {
+      if (command === 'execute_altering' && !this.over) {
+        this.over = true;
+        const made = await super.call(command, body);
+        this.bag = 93;
+        return made && { error: 'overweight', message: 'Your inventory is too heavy.' };
+      }
+      return super.call(command, body);
+    }
+  }
+  const api = new Over();
+  const events = [];
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 10,
+    { emit: (state, text, data = {}) => events.push({ state, text, ...data }), poll: 1 });
+  const finished = runner.run();
+  await until(() => events.some((e) => e.kind === 'weight'));
+  assert.equal(events.find((e) => e.kind === 'weight').text, '가방 무게 95% · 90% 아래로 줄이면 다시 진행합니다.');
+  assert.match(events.find((e) => e.kind === 'weight').detail ?? '', /^overweight: /);
+  api.bag = 40;
+  assert.equal(await finished, '비축 목표를 달성했습니다.');
+  assert.equal(api.commands.filter((c) => c === 'execute_altering').length, 1);
+});
+
+test('90 % to 95 %: no gathering (the note says so); nothing else to do and nothing queued -> the red pause', async () => {
+  const api = new FakeConnector();
+  api.stock.clear();
+  api.bag = 92;
+  const events = [];
+  const stop = new Flag();
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 50,
+    { emit: (state, text, data = {}) => events.push({ state, text, ...data }), poll: 1, stop });
+  const finished = runner.run();
+  await until(() => events.some((e) => e.kind === 'weight'));
+  stop.set();
+  assert.equal(await finished, '시나리오를 중지했습니다.');
+  assert.deepEqual(api.commands, []);
+  assert.ok(events.some((e) => e.state === 'note' && e.text === '가방 무게 92% · 채집 쉼'));
+  assert.equal(events.find((e) => e.kind === 'weight').text, '가방 무게 92% · 90% 아래로 줄이면 다시 진행합니다.');
+});
+
+test('90 % to 95 % with work in the queue: waits quietly (no pause)', async () => {
+  const api = new FakeConnector();
+  api.stock.clear();
+  api.works = queue(METAL, '강철괴', false, 1);
+  api.bag = 91;
+  const events = [];
+  const stop = new Flag();
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 50,
+    { emit: (state, text, data = {}) => events.push({ state, text, ...data }), poll: 1, stop });
+  const finished = runner.run();
+  await until(() => events.filter((e) => e.state === 'work').length >= 3);
+  stop.set();
+  await finished;
+  assert.deepEqual(api.commands, []);
+  assert.ok(!events.some((e) => e.state === 'blocked'));
+});
+
+test('a gather running stops (free) when the bag reaches 90 %', async () => {
+  const doneGathering = new Flag();
+  const stop = new Flag();
+  class Heavy extends FakeConnector {
+    async call(command, body) {
+      if (command === 'get_gatherable_items') return [{ DisplayName: body, ToolOk: true }];
+      if (command === 'execute_gathering') {
+        this.commands.push(command);
+        this.paid += 1;
+        this.bag = 90.5;
+        if (!await doneGathering.wait(2000)) throw new Error('gathering was not stopped');
+        stop.set();
+        throw new MMError('execute_gathering -> exit 3 (canceled)');
+      }
+      if (command === 'stop_action') { this.commands.push(command); doneGathering.set(); return { message: 'Stopped' }; }
+      return super.call(command, body);
+    }
+  }
+  const api = new Heavy();
+  api.stock.clear();
+  const runner = await start(api, new Plan([STEEL], RECIPES), 10, { stop, poll: 2 });
+  await runner.run();
+  assert.deepEqual(api.commands, ['execute_gathering', 'stop_action']);
 });

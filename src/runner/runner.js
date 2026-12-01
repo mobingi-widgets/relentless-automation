@@ -49,6 +49,26 @@ function retryText(code, name) {
   if (code === 'invalid_state' || code === 'not_available') return `${at}지금 상태에서는 할 수 없습니다 · 게임 화면을 확인해 주세요. 풀리면 다시 진행합니다.`;
   return `${at}수령할 완료 가공 없음 · 다시 시도합니다.`;
 }
+// the bag (user 12-01): from HEAVY % nothing is gathered (a gather running stops) - crafts, alters and collects go on;
+// from FULL % (or an overweight answer) the run pauses red until the user brings it under HEAVY, read every
+// WEIGHT_POLL (free). Crafting does not make the bag lighter (it takes storage materials and puts the product in the
+// bag - 2026-11-26 campfire kits 90.1 -> 97.2 %), so at HEAVY with nothing left to make or wait for it pauses red too.
+const HEAVY = 90;
+const FULL = 95;
+const WEIGHT_POLL = 10 * SECOND;
+const weightText = (percent) => `가방 무게 ${Math.floor(percent)}% · ${HEAVY}% 아래로 줄이면 다시 진행합니다.`;
+
+function loadingEnd() {
+  const end = new End('게임 로딩 중입니다.');
+  end.retry = { code: 'loading', key: READS, paid: false };
+  return end;
+}
+function heavyEnd(detail = null) {
+  const end = new End('가방이 너무 무겁습니다.', null, detail);
+  end.heavy = true;
+  return end;
+}
+
 const retryable = (code, kind) => words.TRANSIENT.has(code) || (kind === 'collect' && COLLECT_NOT_READY.has(code));
 
 // a threading.Event
@@ -100,8 +120,11 @@ async function makePlan(api, goals, recipes) {
 
 class Runner {
   // create with Runner.start(...) (the first reads are async)
-  constructor(api, plan, budget, stop, resume, emit, { poll = 5000, retryCharged = RETRY_CHARGED, retryFree = RETRY_FREE } = {}) {
-    Object.assign(this, { api, plan, budget, stop, resume, emit, poll, retryCharged, retryFree });
+  constructor(api, plan, budget, stop, resume, emit,
+    { poll = 5000, retryCharged = RETRY_CHARGED, retryFree = RETRY_FREE, weightPoll = WEIGHT_POLL } = {}) {
+    Object.assign(this, { api, plan, budget, stop, resume, emit, poll, retryCharged, retryFree, weightPoll });
+    this.weight = null;           // the bag in % (measureWeight), the last good reading
+    this.lastNote = '';
     this.wingsBefore = null;      // the balance read just before the last paid call (refusedCost)
     this.pending = null;          // the Flag of the action in flight
     this.interrupted = null;
@@ -135,13 +158,9 @@ class Runner {
     }
     if (now === this.who) return true;
     if (now === null && allowLoading) return false;
-    if (now === null) {
-      // the game reports zeroed vitals while it loads (tools/tasks/gather.py): wait it out as a loading refusal, never
-      // as a changed character - a different character is a real value that differs
-      const end = new End('게임 로딩 중입니다.');
-      end.retry = { code: 'loading', key: READS, paid: false };
-      throw end;
-    }
+    // the game reports zeroed vitals while it loads (tools/tasks/gather.py): wait it out as a loading refusal, never
+    // as a changed character - a different character is a real value that differs
+    if (now === null) throw loadingEnd();
     throw new End('캐릭터나 접속 상태가 바뀌었습니다.');
   }
 
@@ -192,10 +211,11 @@ class Runner {
     return (await this.rows(command, name)).some((row) => row.DisplayName === name && row[field]);
   }
 
-  async choose(filling = false, snapshot = null, gatheringActive = false) {
+  // heavy: the bag is at HEAVY or more - nothing is gathered (the plan sees nothing gatherable)
+  async choose(filling = false, snapshot = null, gatheringActive = false, heavy = false) {
     const [stock, usable, works] = snapshot ?? await this.snapshot();
     return this.plan.next(stock, usable, works, (n, after) => this.alterable(n, after),
-      (n) => this.available('get_gatherable_items', 'ToolOk', n), filling,
+      (n) => (heavy ? false : this.available('get_gatherable_items', 'ToolOk', n)), filling,
       (n) => this.available('get_craftable_items', 'Craftable', n), this.atColhen, gatheringActive);
   }
 
@@ -287,6 +307,10 @@ class Runner {
         if (rows.filter((row) => row.FacilityName === facility).length >= 7) return;
       }
       await this.pause(kind, kind === 'loading' || (kind !== 'continuous_run_limit' && dialogue(await this.activity())));
+    } else if (error === 'overweight') {
+      // a craft over the bag makes everything and then answers overweight, wings taken (CLAUDE.md, 2026-11-29): not a
+      // refusal - the stock is counted again from the game; the run pauses as at FULL
+      throw heavyEnd(words.refusal(result).detail);
     } else if (error || ['stopped_by_user', 'stopped'].includes(result.result)) {
       const { text, detail } = words.refusal(result);
       const end = new End(`${action.name} · ${text}`, null, detail);
@@ -319,13 +343,15 @@ class Runner {
         let snapshot, next;
         try {
           snapshot = await this.snapshot();
+          await this.measureWeight();
           next = await this.choose(false, snapshot, true);
         } catch (error) {
           // the gather goes on through a map change's loading: look again next poll (2026-12-01 17:49 ended a run)
           if (this.retryOf(error)?.code === 'loading') continue;
           throw error;
         }
-        if (['collect', 'alter', 'craft', 'done'].includes(next.kind) || this.gatherDone(action, snapshot)) {
+        // HEAVY: the gather stops (stop_action is free) - user 12-01
+        if (this.weight >= HEAVY || ['collect', 'alter', 'craft', 'done'].includes(next.kind) || this.gatherDone(action, snapshot)) {
           const stopped = await this.interrupt();
           interrupted = stopped !== null && !stopped.error;
         }
@@ -359,11 +385,9 @@ class Runner {
   }
 
   async craft(action) {
-    const bag = await this.read('get_inventory');
-    const current = bag.CurrentInventoryWeightAsDecimal ?? bag.CurrentInventoryWeight;
-    const limit = bag.MaxInventoryWeightAsDecimal ?? bag.MaxInventoryWeight;
-    if (typeof current !== 'number' || typeof limit !== 'number' || limit <= 0) throw new End('제작 전 가방 무게를 확인할 수 없습니다.');
-    if (current >= limit) throw new End('가방이 가득 찼습니다.');
+    await this.measureWeight();
+    if (this.weight === null) throw loadingEnd();
+    if (this.weight >= FULL) throw heavyEnd();
     const count = Math.min(action.count, this.craftLimits[action.name] ?? MAX_CRAFT_REQUEST);
     const before = this.lastStock.get(action.name);
     const result = await this.action('execute_crafting', { displayName: action.name, craftCount: count }, true);
@@ -426,6 +450,53 @@ class Runner {
     await this.stop.wait(wait);
   }
 
+  // the bag's weight in % into this.weight (free get_inventory); a loading game's zeros or an unreadable answer leave
+  // the last reading as it was. -> this.weight (null until a reading)
+  async measureWeight() {
+    const bag = await this.read('get_inventory');
+    const current = bag?.CurrentInventoryWeightAsDecimal ?? bag?.CurrentInventoryWeight;
+    const limit = bag?.MaxInventoryWeightAsDecimal ?? bag?.MaxInventoryWeight;
+    if (typeof current === 'number' && typeof limit === 'number' && current > 0 && limit > 0) this.weight = current / limit * 100;
+    return this.weight;
+  }
+
+  // the tooltip's extra line (main.js), sent when it changes
+  note(text) {
+    if (text === this.lastNote) return;
+    this.lastNote = text;
+    this.emit('note', text);
+  }
+
+  // the red pause of a heavy bag: the widget's 일시 중지 + a webhook (kind 'weight'), until the bag is under HEAVY.
+  // overweight: the game said so - measured again first. A new whole percent is shown again without a new toast.
+  async weightPause(overweight = false, detail = null) {
+    this.atColhen = false;
+    if (overweight) await this.measureWeight().catch(() => null);
+    let shown = null;
+    const show = () => {
+      const percent = Math.floor(Math.max(this.weight ?? FULL, overweight ? FULL : 0));
+      if (percent === shown) return;
+      this.emit('blocked', weightText(percent), { kind: 'weight', manual: false, again: shown !== null, ...(shown === null && detail && { detail }) });
+      shown = percent;
+    };
+    show();
+    while (!await this.stop.wait(this.weightPoll)) {
+      try {
+        await this.measureWeight();
+      } catch (error) {
+        if (this.retryOf(error)?.code === 'loading') continue;
+        throw error;
+      }
+      if (this.weight !== null && this.weight < HEAVY) {
+        this.note('');
+        this.emit('running', '시나리오를 다시 진행합니다.', { resumed: true });
+        return;
+      }
+      overweight = false;
+      show();
+    }
+  }
+
   // key went through: its steps start over, and the pause ends when nothing is left waiting
   cleared(key) {
     if (!this.retries.delete(key) || this.retries.size) return;
@@ -447,6 +518,11 @@ class Runner {
         const said = await this.step(state);
         if (said !== undefined) return said;
       } catch (error) {
+        if (error instanceof End && error.heavy && !this.stop.isSet()) {
+          if (this.outstanding) await this.outstanding;
+          await this.weightPause(true, error.detail);
+          continue;
+        }
         const retry = this.retryOf(error);
         if (!retry || this.stop.isSet()) throw error;
         await this.retry(retry);
@@ -459,9 +535,15 @@ class Runner {
   async step(state) {
     if (dialogue(await this.activity())) { await this.pause('dialogue', true); return undefined; }
     const snapshot = await this.snapshot();
+    await this.measureWeight();
     this.cleared(READS);
-    const action = await this.choose(state.filling, snapshot);
+    if (this.weight >= FULL) { await this.weightPause(); return undefined; }
+    const heavy = this.weight >= HEAVY;
+    this.note(heavy ? `가방 무게 ${Math.floor(this.weight)}% · 채집 쉼` : '');
+    const action = await this.choose(state.filling, snapshot, false, heavy);
     if (action.kind === 'done') return DONE;
+    // heavy with nothing to make and nothing in the queues: only the user can go on (user 12-01 b)
+    if (action.kind === 'stalled' && heavy) { await this.weightPause(); return undefined; }
     if (action.kind === 'stalled') {
       if (action.name === TANNIN) return `타닌 가루가 ${action.count}개 부족합니다. 나뭇가지를 직접 분해한 뒤 다시 시작해 주세요.`;
       if (action.name) return `${action.name} 부산물을 얻을 수 있는 채집 대상을 시나리오에서 찾지 못했습니다.`;

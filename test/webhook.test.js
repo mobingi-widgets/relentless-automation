@@ -166,6 +166,23 @@ test('a retry: 확인 필요 at once and every 10 minutes (its own clock), not a
   assert.equal(body.description, '10분째 다시 시도하고 있습니다.\n게임 로딩 · 다시 시도합니다.\n앱이 계속 다시 시도하고 있습니다.');
 });
 
+test('a heavy bag: 확인 필요 at once and every 10 minutes with the latest percent; ends when the run goes on', () => {
+  const r = rig();
+  r.alerts.start('강철');
+  r.alerts.status({ state: 'blocked', kind: 'weight', manual: false, text: '가방 무게 96% · 90% 아래로 줄이면 다시 진행합니다.' });
+  r.alerts.status({ state: 'blocked', kind: 'weight', manual: false, again: true, text: '가방 무게 93% · 90% 아래로 줄이면 다시 진행합니다.' });
+  r.alerts.status({ state: 'note', text: '' });
+  r.alerts.confirm();
+  r.at(10 * 60000);
+  r.alerts.status({ state: 'running', text: '시나리오를 다시 진행합니다.', resumed: true });
+  r.at(40 * 60000);
+  assert.deepEqual(r.sent.map((e) => [e.kind, e.hold, e.minutes, e.text]), [
+    ['pause', 'weight', 0, '가방 무게 96% · 90% 아래로 줄이면 다시 진행합니다.'],
+    ['pause', 'weight', 10, '가방 무게 93% · 90% 아래로 줄이면 다시 진행합니다.']]);
+  const body = webhook.message({ kind: 'pause', hold: 'weight', scenario: 's', text: '가방 무게 93% · 90% 아래로 줄이면 다시 진행합니다.', minutes: 10 }, 'x').embeds[0];
+  assert.equal(body.description, '10분째 멈춰 있습니다.\n가방 무게 93% · 90% 아래로 줄이면 다시 진행합니다.');
+});
+
 test('a one-time alert nobody took is tried once more after a minute; nothing on, nothing retried', async () => {
   const r = rig();
   r.answer(false);

@@ -6,7 +6,7 @@
 //   widget menu (confirm()) or the app quits.
 // - the wing limit / balance reached: 중단, once, no repeat.
 // - a refusal the runner keeps trying again (loading, a collect not ready, …): 확인 필요 at once, then every 10 minutes
-//   until a try goes through or the run ends (user 12-01); confirm() does not end it.
+//   until a try goes through or the run ends (user 12-01); confirm() does not end it. A heavy bag's pause the same.
 // - the user's own stop: nothing. Loading: nothing. A dialogue pause clears by itself, so it is only sent if it is still
 //   there after GRACE.
 // A one-time alert that no hook took is tried once more after RETRY; a repeating one just waits for its next turn.
@@ -49,16 +49,18 @@ function create({ deliver, now = Date.now, every = EVERY, grace = GRACE, retry =
       if (info.state === 'progress') { context.percent = info.percent; return; }
       if (info.state === 'running') {
         // a retry's pause ends only when the runner says it went through (resumed), not at each try's own line
-        if (pending?.event.kind === 'pause' && (!pending.event.retry || info.resumed)) pending = null;
+        if (pending?.event.kind === 'pause' && (!pending.event.hold || info.resumed)) pending = null;
         return;
       }
       if (info.state === 'manual') { schedule({ kind: 'pause', text: info.text }, { repeat: true }); return; }
       if (info.state === 'blocked') {
         if (info.kind === 'loading') return;
-        if (info.kind === 'retry') {
-          // a refusal the runner tries again (user 12-01): 확인 필요 at once, then every 10 minutes (its own clock, not
-          // the retries') until a try goes through or the run ends
-          if (!pending?.event.retry) schedule({ kind: 'pause', text: info.text, resume: false, retry: true }, { repeat: true });
+        if (info.kind === 'retry' || info.kind === 'weight') {
+          // a refusal the runner tries again / a heavy bag (user 12-01): 확인 필요 at once, then every 10 minutes (its
+          // own clock, not the retries') until the run goes on (resumed) or ends; a new text (the bag's percent) is
+          // kept for the next one
+          if (pending?.event.hold === info.kind) { pending.event.text = info.text; return; }
+          schedule({ kind: 'pause', text: info.text, resume: false, hold: info.kind, retry: info.kind === 'retry' }, { repeat: true });
           return;
         }
         schedule({ kind: 'pause', text: info.text, resume: !!info.manual }, { repeat: true, delay: info.manual ? 0 : grace });

@@ -57,6 +57,8 @@ let active = false;
 let blocked = false;
 let needsResume = false;
 let retrying = null;              // { next, tries }: a refusal the runner tries again at next (epoch ms)
+let pauseNote = '';               // a heavy bag's pause text, for the tooltip
+let workNote = '';                // the runner's note while running ("가방 무게 91% · 채집 쉼")
 let stopping = null;
 let stopWarning = '';
 let quitting = false;
@@ -122,6 +124,8 @@ function setActive(on) {
   active = on;
   blocked = false;
   retrying = null;
+  pauseNote = '';
+  workNote = '';
   needsResume = false;
   stopping = null;
   stopWarning = '';
@@ -186,6 +190,8 @@ function onScenarioStatus(info) {
     sampleWorkTip(cursor());
   }
   if (info.state === 'work') return;
+  // the tooltip's extra line ("가방 무게 91% · 채집 쉼") - not logged
+  if (info.state === 'note') { workNote = typeof info.text === 'string' ? info.text : ''; return; }
   const severity = ['blocked', 'manual', 'stop-warning'].includes(info.state) ? 'warn' : 'info';
   const spent = Number.isInteger(info.spent) ? ` · 정령의 날개 ${info.spent}개 사용` : '';
   // detail: the game's own words (English) - the app log's detail only, never a toast (runner/words.js)
@@ -209,8 +215,10 @@ function onScenarioStatus(info) {
   needsResume = !stopping && blocked && info.manual;
   // a refusal the runner tries again (runner.js retry): the tooltip counts down to the next try; a toast on the first only
   retrying = blocked && info.kind === 'retry' && Number.isFinite(info.next) ? { next: info.next, tries: info.retry } : null;
+  // a heavy bag's pause (runner.js weightPause): its text in the tooltip, kept up to date without a new toast (again)
+  pauseNote = blocked && info.kind === 'weight' ? info.text : '';
   publishActivity();
-  if (blocked && !(info.kind === 'retry' && info.retry > 1)) toast?.notify({ text: info.text, level: 'action', log: entry?.id });
+  if (blocked && !(info.kind === 'retry' && info.retry > 1) && !info.again) toast?.notify({ text: info.text, level: 'action', log: entry?.id });
 }
 
 function saveScenarios(next) {
@@ -314,7 +322,8 @@ function sampleWorkTip(point) {
   const canShow = overWidget && win.isVisible() && !dock?.active() && !menu?.isOpen() && !editor?.isOpen() && !webhooks?.isOpen() &&
     !logUi?.window()?.isVisible();
   const status = stopping === 'finish' ? '종료 예정 · 한 번 더 누르면 강제 중단' : stopping === 'force'
-    ? stopWarning || '현재 작업 중단 요청 중' : blocked ? ['작업 일시 중지', retryTip()].filter(Boolean).join(' · ') : '';
+    ? stopWarning || '현재 작업 중단 요청 중' : blocked ? ['작업 일시 중지', retryTip() || pauseNote].filter(Boolean).join(' · ')
+      : workNote;
   const path = [workPath.join('\n> '), status].filter(Boolean).join('\n');
   showTip(canShow ? path : null);
 }
