@@ -463,20 +463,51 @@ test('"not now" (invalid_state / not_available) pauses and goes on when it clear
   }
 });
 
-test('an alter refused queue_full pauses and goes on when there is room (user 12-01)', async () => {
-  const api = new PaidLoading(2, 5);
-  const call = api.call.bind(api);
-  api.call = async (command, body, o) => {
-    const result = await call(command, body, o);
-    return result?.error === 'loading' ? { error: 'queue_full', message: 'The facility queue is full.' } : result;
-  };
+// queue_full (user 12-01): make room, no pause, no webhook
+class Full extends FakeConnector {
+  constructor(works) { super(); this.fullWorks = works; }
+  async call(command, body, o) {
+    if (command === 'execute_altering' && this.fullWorks) {
+      this.commands.push(command);
+      this.works = this.fullWorks();
+      this.fullWorks = null;
+      return { error: 'queue_full', message: 'The facility queue is full.' };
+    }
+    return super.call(command, body, o);
+  }
+}
+
+test('queue_full with a finished work there: it is collected at once (free), no pause', async () => {
+  const api = new Full(() => [...queue(METAL, '강철괴', false, 6), ...queue(METAL, '강철괴', true, 1)]);
   const events = [];
-  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 15,
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 5,
     { emit: (state, text, data = {}) => events.push({ state, text, ...data }), poll: 1 });
   assert.equal(await runner.run(), '비축 목표를 달성했습니다.');
-  const retries = events.filter((e) => e.kind === 'retry');
-  assert.deepEqual(retries.map((e) => [e.text, e.taken]), Array(2).fill(['강철괴 · 가공 대기열이 가득 찼습니다. 자리가 나면 다시 진행합니다.', 5]));
-  assert.ok(retries.every((e) => e.detail.startsWith('queue_full: ')));
+  assert.deepEqual(api.commands, ['execute_altering', 'complete_altering_work']);
+  assert.ok(!events.some((e) => e.state === 'blocked'));
+  assert.ok(events.some((e) => e.text === '강철괴 · 수령 (가공 대기열 자리 만들기)' && /^queue_full: /.test(e.detail)));
+});
+
+test('queue_full with all 7 working: a quiet wait (tooltip says when), then the soonest is collected', async () => {
+  const working = () => queue(METAL, '강철괴', false, 7).map((w, i) => ({ ...w, RemainingSeconds: i ? 60 : 0.03 }));
+  const api = new Full(working);
+  const read = api.call.bind(api);
+  let readyAt = null;
+  api.call = async (command, body, o) => {
+    if (command === 'get_altering_works' && api.works.length === 7) {
+      readyAt ??= Date.now() + 30;
+      if (Date.now() >= readyAt) api.works[0] = { ...api.works[0], IsCompleted: true, RemainingSeconds: 0 };
+    }
+    return read(command, body, o);
+  };
+  const events = [];
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 5,
+    { emit: (state, text, data = {}) => events.push({ state, text, ...data }), poll: 1 });
+  assert.equal(await runner.run(), '비축 목표를 달성했습니다.');
+  assert.deepEqual(api.commands, ['execute_altering', 'complete_altering_work']);
+  assert.ok(!events.some((e) => e.state === 'blocked'));
+  assert.ok(events.some((e) => e.state === 'note' && e.text === '강철괴 · 대기열 가득 · 가장 빠른 완료 1분 뒤'));
+  assert.equal(api.paid, 0);
 });
 
 test('a paid refusal that took wings counts toward the limit: the limit still ends the run', async () => {

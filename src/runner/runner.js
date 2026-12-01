@@ -8,7 +8,7 @@
 // - the character (bag max weight | class) must stay the one it started with, or it ends
 'use strict';
 
-const { Plan, Counter, PRODUCTS, CRAFT_ITEMS, BRANCH, TANNIN, COLHEN_WAYPOINT, COLHEN_LOG } = require('./stockpile');
+const { Plan, Counter, PRODUCTS, CRAFT_ITEMS, BRANCH, TANNIN, COLHEN_WAYPOINT, COLHEN_LOG, QUEUE_LIMIT } = require('./stockpile');
 const words = require('./words');
 
 const COST = 5;
@@ -47,7 +47,6 @@ function retryText(code, name) {
   if (code === 'timeout') return `${at}게임 응답 시간 초과 · 다시 시도합니다.`;
   // user 12-01: "지금 상태에서는 할 수 없음" (a popup open, …) pauses too
   if (code === 'invalid_state' || code === 'not_available') return `${at}지금 상태에서는 할 수 없습니다 · 게임 화면을 확인해 주세요. 풀리면 다시 진행합니다.`;
-  if (code === 'queue_full') return `${at}가공 대기열이 가득 찼습니다. 자리가 나면 다시 진행합니다.`;
   return `${at}수령할 완료 가공 없음 · 다시 시도합니다.`;
 }
 // the bag (user 12-01): from HEAVY % nothing is gathered (a gather running stops) - crafts, alters and collects go on;
@@ -70,9 +69,14 @@ function heavyEnd(detail = null) {
   return end;
 }
 
-// an alter refused queue_full (user 12-01): pauses as the others - the next turn may serve another facility first
-const retryable = (code, kind) => words.TRANSIENT.has(code) || (kind === 'collect' && COLLECT_NOT_READY.has(code)) ||
-  (kind === 'alter' && code === 'queue_full');
+const complete = (work) => !!(work.IsCompleted || work.State === 'Completed');
+// the seconds until a facility's soonest unfinished work is done, or null
+function soonest(works) {
+  const left = works.filter((w) => !complete(w)).map((w) => w.RemainingSeconds).filter((s) => Number.isFinite(s) && s > 0);
+  return left.length ? Math.min(...left) : null;
+}
+
+const retryable = (code, kind) => words.TRANSIENT.has(code) || (kind === 'collect' && COLLECT_NOT_READY.has(code));
 
 // a threading.Event
 class Flag {
@@ -136,6 +140,7 @@ class Runner {
     this.billableAttempts = 0;
     this.craftLimits = {};
     this.retries = new Map();     // READS or an item -> refusals that clear by waiting, in a row (retry)
+    this.full = new Map();        // facility -> { name, until }: its queue answered queue_full with all 7 still working (queueFull)
     this.atColhen = false;
     this.lastProgress = null;
     this.lastStock = new Counter();
@@ -223,6 +228,7 @@ class Runner {
   }
 
   async alterable(name, afterCollection) {
+    if (this.full.has(this.facilityOf(name))) return false;      // its queue said full: not until its first work is done
     return (await this.rows('get_alterable_items', name)).some((row) => row.DisplayName === name &&
       (row.Alterable || (afterCollection && ['not_enough_ingredient', 'queue_full'].includes(row.Reason))));
   }
@@ -500,6 +506,45 @@ class Runner {
     }
   }
 
+  facilityOf(work) { return this.plan.recipes[this.plan.names[work]]?.facility; }
+
+  // an alter refused queue_full (user 12-01): not a pause - make room. A finished work at that facility is collected
+  // at once (free); then the next turn registers again. All 7 still working is the normal wait: nothing is registered
+  // there until the soonest one is done (the tooltip says when; other facilities and crafts go on), then it is collected.
+  async queueFull(action, result) {
+    this.atColhen = false;
+    await this.refusedCost({ paid: true });     // measured; one that took no wings is not counted toward the limit
+    const detail = words.refusal(result).detail;
+    const facility = this.facilityOf(action.name);
+    const works = (await this.rows('get_altering_works')).filter((w) => w.FacilityName === facility);
+    if (works.some(complete)) { await this.collectAt(works, detail); return; }
+    this.full.set(facility, { name: action.name, until: Date.now() + (soonest(works) ?? 60) * SECOND });
+    this.emit('running', `${action.name} · 가공 대기열이 가득 차 가장 빠른 완료를 기다립니다.`, { detail });
+  }
+
+  // a full facility whose soonest work should be done: collect it (-> true, the turn is used) or look again later
+  async serviceFull() {
+    for (const [facility, entry] of this.full) {
+      if (Date.now() < entry.until) continue;
+      const works = (await this.rows('get_altering_works')).filter((w) => w.FacilityName === facility);
+      if (works.some(complete)) { await this.collectAt(works); return true; }
+      const left = soonest(works);
+      if (works.length >= QUEUE_LIMIT && left !== null) entry.until = Date.now() + left * SECOND;
+      else this.full.delete(facility);
+    }
+    return false;
+  }
+
+  // collect a facility's finished works (free); a refusal follows the retry rules (inspect)
+  async collectAt(works, detail = null) {
+    const done = works.find(complete);
+    this.emit('running', `${done.DisplayName} · 수령 (가공 대기열 자리 만들기)`, { ...(detail && { detail }) });
+    const result = await this.action('complete_altering_work', { displayName: done.DisplayName });
+    if (this.stop.isSet()) return;
+    await this.inspect(result, { kind: 'collect', name: done.DisplayName });
+    this.full.delete(done.FacilityName);
+  }
+
   // key went through: its steps start over, and the pause ends when nothing is left waiting
   cleared(key) {
     if (!this.retries.delete(key) || this.retries.size) return;
@@ -542,7 +587,10 @@ class Runner {
     this.cleared(READS);
     if (this.weight >= FULL) { await this.weightPause(); return undefined; }
     const heavy = this.weight >= HEAVY;
-    this.note(heavy ? `가방 무게 ${Math.floor(this.weight)}% · 채집 쉼` : '');
+    if (await this.serviceFull()) return undefined;
+    const waits = [...this.full.values()].map(({ name, until }) =>
+      `${name} · 대기열 가득 · 가장 빠른 완료 ${Math.max(1, Math.ceil((until - Date.now()) / 60000))}분 뒤`);
+    this.note([heavy ? `가방 무게 ${Math.floor(this.weight)}% · 채집 쉼` : '', ...waits].filter(Boolean).join('\n'));
     const action = await this.choose(state.filling, snapshot, false, heavy);
     if (action.kind === 'done') return DONE;
     // heavy with nothing to make and nothing in the queues: only the user can go on (user 12-01 b)
@@ -575,6 +623,7 @@ class Runner {
       const command = action.kind === 'alter' ? 'execute_altering' : 'complete_altering_work';
       const result = await this.action(command, { displayName: action.name }, action.kind === 'alter');
       if (this.stop.isSet()) return undefined;
+      if (action.kind === 'alter' && result.error === 'queue_full') { await this.queueFull(action, result); return undefined; }
       await this.inspect(result, action);
       const product = this.plan.names[action.name];
       if (state.filling !== true && product) state.filling = this.plan.recipes[product].facility;
