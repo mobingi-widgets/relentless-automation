@@ -51,7 +51,10 @@ function save(file, value) {
 function message(event, app, now = Date.now()) {
   const scenario = event.scenario || '이름 없는 시나리오';
   const lines = [];
-  if (event.minutes) lines.push(event.kind === 'pause' ? `${event.minutes}분째 멈춰 있습니다.` : `${event.minutes}분째 확인을 기다립니다.`);
+  if (event.minutes) {
+    lines.push(event.retry ? `${event.minutes}분째 다시 시도하고 있습니다.` : event.kind === 'pause' ? `${event.minutes}분째 멈춰 있습니다.`
+      : `${event.minutes}분째 확인을 기다립니다.`);
+  }
   let title;
   if (event.kind === 'done') {
     title = `완료 · ${scenario}`;
@@ -62,6 +65,7 @@ function message(event, app, now = Date.now()) {
   } else if (event.kind === 'pause') {
     title = `확인 필요 · ${scenario}`;
     lines.push(event.text);
+    if (event.retry) lines.push('앱이 계속 다시 시도하고 있습니다.');
     if (event.resume) lines.push('팝업을 닫은 뒤 위젯 메뉴에서 「인게임 팝업 닫고 재개」를 눌러 주세요.');
   } else {
     title = '시험 알림';

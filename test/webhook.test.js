@@ -142,6 +142,30 @@ test('loading is quiet; a dialogue pause only if it is still there after a minut
   assert.equal(r.sent.length, 3);
 });
 
+test('a retry: 확인 필요 at once and every 10 minutes (its own clock), not at each try; ends when a try goes through', () => {
+  const r = rig();
+  r.alerts.start('강철');
+  const retry = (n) => r.alerts.status({ state: 'blocked', kind: 'retry', manual: false, retry: n, text: '게임 로딩 · 다시 시도합니다.' });
+  retry(1);
+  r.at(3 * 60000);
+  r.alerts.status({ state: 'running', text: '강철괴 · 가공 등록' });
+  retry(2);
+  r.alerts.confirm();
+  r.at(10 * 60000);
+  r.at(20 * 60000);
+  assert.deepEqual(r.sent.map((e) => [e.kind, e.retry, e.resume, e.minutes]), [['pause', true, false, 0], ['pause', true, false, 10], ['pause', true, false, 20]]);
+  r.alerts.status({ state: 'running', text: '시나리오를 다시 진행합니다.', resumed: true });
+  r.at(60 * 60000);
+  assert.equal(r.sent.length, 3);
+  retry(1);
+  r.alerts.status({ state: 'ended', outcome: 'stopped', text: '' });
+  r.at(90 * 60000);
+  assert.equal(r.sent.length, 4);
+  const body = webhook.message({ kind: 'pause', retry: true, scenario: 's', text: '게임 로딩 · 다시 시도합니다.', minutes: 10 }, 'x').embeds[0];
+  assert.equal(body.title, '확인 필요 · s');
+  assert.equal(body.description, '10분째 다시 시도하고 있습니다.\n게임 로딩 · 다시 시도합니다.\n앱이 계속 다시 시도하고 있습니다.');
+});
+
 test('a one-time alert nobody took is tried once more after a minute; nothing on, nothing retried', async () => {
   const r = rig();
   r.answer(false);

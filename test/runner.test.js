@@ -61,7 +61,8 @@ class FakeConnector {
 }
 
 const start = (api, plan, budget, o = {}) =>
-  Runner.start(api, plan, budget, o.stop ?? new Flag(), o.resume ?? new Flag(), o.emit ?? quiet, { poll: o.poll ?? 5 });
+  Runner.start(api, plan, budget, o.stop ?? new Flag(), o.resume ?? new Flag(), o.emit ?? quiet,
+    { poll: o.poll ?? 5, retryCharged: o.retryCharged ?? [1, 2, 3], retryFree: o.retryFree ?? 1 });
 
 test('graceful stop leaves the current gather running and starts no new work', async () => {
   const started = new Flag();
@@ -300,7 +301,7 @@ test('a dialogue pause resumes on free activity reads', async () => {
   const answers = [{ dialogue: { IsWaitingForSelection: true } }, { dialogue: { IsWaitingForSelection: false } }];
   runner.activity = async () => answers.shift();
   await runner.pause('dialogue', true);
-  assert.deepEqual(events, [['blocked', { kind: 'dialogue', manual: false }], ['running', {}]]);
+  assert.deepEqual(events, [['blocked', { kind: 'dialogue', manual: false }], ['running', { resumed: true }]]);
 });
 
 test('a changed character stops the run before any paid call', async () => {
@@ -344,29 +345,97 @@ class NotReady extends FakeConnector {
 }
 const ENGLISH = /[A-Za-z]{4,}/;
 
-test('a collect refused as not ready waits, looks again and goes on (free, Korean on screen)', async () => {
+test('a collect refused as not ready pauses (free: every retryFree), looks again and goes on', async () => {
   const api = new NotReady(2);
+  const events = [];
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 5,
+    { emit: (state, text, data = {}) => events.push({ state, text, ...data }), poll: 1, retryFree: 7 });
+  assert.equal(await runner.run(), '비축 목표를 달성했습니다.');
+  assert.deepEqual(api.commands, ['execute_altering', 'complete_altering_work', 'complete_altering_work', 'complete_altering_work']);
+  assert.equal(api.paid, 1);
+  const retries = events.filter((e) => e.kind === 'retry');
+  assert.deepEqual(retries.map((e) => [e.state, e.retry, e.manual, e.taken]), [['blocked', 1, false, undefined], ['blocked', 2, false, undefined]]);
+  for (const e of retries) {
+    assert.match(e.text, /수령할 완료 가공 없음 · 다시 시도합니다/);
+    assert.doesNotMatch(e.text, ENGLISH);
+    assert.match(e.detail, /^no_completed_work_at_facility: The specified facility/);
+    assert.ok(e.next - Date.now() <= 7);
+  }
+  assert.ok(events.some((e) => e.state === 'running' && e.resumed));
+});
+
+test('a collect that stays refused never ends the run by itself; the user stop ends it', async () => {
+  const api = new NotReady(Infinity);
+  const stop = new Flag();
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 5, { poll: 1, stop });
+  const finished = runner.run();
+  await sleep(150);
+  assert.ok(api.commands.filter((c) => c === 'complete_altering_work').length > 10);
+  stop.set();
+  assert.equal(await finished, '시나리오를 중지했습니다.');
+  assert.equal(api.paid, 1);
+});
+
+// 2026-12-01 17:49: the game answered "loading" to a free read during a gather's map change and the run ended
+class Loading extends FakeConnector {
+  constructor(loads) { super(); this.loads = loads; }
+  async call(command, body, o = {}) {
+    if (command === 'get_activity' && this.loads > 0) {
+      this.loads -= 1;
+      const refusal = { error: 'loading', message: 'This command is only available while in-game. Game is currently loading.' };
+      if (o.allowError) return refusal;
+      throw new GameError(refusal.error, refusal.message, refusal);
+    }
+    return super.call(command, body);
+  }
+}
+
+test('loading on a free read pauses (no wings, no paid call meanwhile) and goes on', async () => {
+  const api = new Loading(3);
   const events = [];
   const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 5,
     { emit: (state, text, data = {}) => events.push({ state, text, ...data }), poll: 1 });
   assert.equal(await runner.run(), '비축 목표를 달성했습니다.');
-  assert.deepEqual(api.commands, ['execute_altering', 'complete_altering_work', 'complete_altering_work', 'complete_altering_work']);
+  const retries = events.filter((e) => e.kind === 'retry');
+  assert.deepEqual(retries.map((e) => [e.text, e.retry]), [['게임 로딩 · 다시 시도합니다.', 1], ['게임 로딩 · 다시 시도합니다.', 2], ['게임 로딩 · 다시 시도합니다.', 3]]);
   assert.equal(api.paid, 1);
-  const retries = events.filter((e) => /다시 확인 중/.test(e.text));
-  assert.equal(retries.length, 2);
-  for (const e of retries) {
-    assert.equal(e.state, 'running');
-    assert.doesNotMatch(e.text, ENGLISH);
-    assert.match(e.detail, /^no_completed_work_at_facility: The specified facility/);
+  assert.equal(api.commands[0], 'execute_altering');
+});
+
+// a paid call refused "loading": the wings measured before and after decide the wait
+class PaidLoading extends FakeConnector {
+  constructor(refusals, charge) { super(); this.refusals = refusals; this.charge = charge; this.taken = 0; }
+  async call(command, body, o = {}) {
+    if (command === 'get_currencies') return [{ DisplayName: WING, Amount: 100 - this.paid * 5 - this.taken }];
+    if (command === 'execute_altering' && this.refusals > 0) {
+      this.refusals -= 1;
+      this.commands.push(command);
+      this.taken += this.charge;
+      return { error: 'loading', message: 'Game is currently loading.' };
+    }
+    return super.call(command, body, o);
+  }
+}
+
+test('a paid refusal that took wings waits longer each time (measured); one that took none every retryFree and is not counted', async () => {
+  for (const [charge, waits, budget] of [[5, [1, 2, 3, 3], 25], [0, [9, 9, 9, 9], 5]]) {
+    const api = new PaidLoading(4, charge);
+    const events = [];
+    const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), budget,
+      { emit: (state, text, data = {}) => events.push({ state, text, at: Date.now(), ...data }), poll: 1, retryFree: 9 });
+    assert.equal(await runner.run(), '비축 목표를 달성했습니다.', `charge ${charge}`);
+    const retries = events.filter((e) => e.kind === 'retry');
+    assert.deepEqual(retries.map((e) => e.taken), Array(4).fill(charge || undefined));
+    retries.forEach((e, i) => assert.ok(Math.abs(e.next - e.at - waits[i]) <= 2, `charge ${charge} wait ${i}: ${e.next - e.at}`));
+    assert.equal(api.commands.filter((c) => c === 'execute_altering').length, 5);
   }
 });
 
-test('a collect that stays refused ends after the waits, in Korean, the game text only as detail', async () => {
-  const api = new NotReady(Infinity);
-  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 5, { poll: 1 });
-  await assert.rejects(runner.run(), (e) => e instanceof End && /옷감|강철괴/.test(e.message) && /수령이 계속 거절/.test(e.message) &&
-    !ENGLISH.test(e.message) && /The specified facility/.test(e.detail));
-  assert.equal(api.commands.filter((c) => c === 'complete_altering_work').length, 7);
+test('a paid refusal that took wings counts toward the limit: the limit still ends the run', async () => {
+  const api = new PaidLoading(Infinity, 5);
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 15, { poll: 1 });
+  await assert.rejects(runner.run(), (e) => e instanceof End && e.code === 'limit');
+  assert.equal(api.commands.filter((c) => c === 'execute_altering').length, 3);
 });
 
 test('other refusals end with Korean; an unknown code says so, its text only in the detail', async () => {

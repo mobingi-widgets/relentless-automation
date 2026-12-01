@@ -22,11 +22,32 @@ class End extends Error {
   constructor(message, code = null, detail = null) { super(message); this.code = code; this.detail = detail; }
 }
 
-// a collect the game refuses as "nothing finished" right after get_altering_works said finished (seen 2026-11-27 13
-// times from the dashboard, 2026-12-01 in a run): look again and retry after these many polls (5 s: 10 s … 2 min,
-// about 5 minutes in all), then end
+// refusals that clear by waiting (user 2026-12-01: "너무 민감하게 중단" - a loading screen ended a run). The run never
+// ends on these: it pauses (the widget's red 일시 중지) and tries again (user's rule, 12-01):
+// - the refused call took wings (measured: the balance before and after, every time) -> RETRY_CHARGED, step by step,
+//   then an hour each; the wings count toward the run's limit as any other, so the limit still ends it
+// - it took none -> every RETRY_FREE
+// - one that goes through starts the steps over
+// Only free reads are sent while waiting - a paid call comes after the loop's free reads went through, so a loading
+// game is never sent one.
+// - loading: any command while the game loads (seen 2026-12-01 17:49: a free read during a gather's map change)
+// - timeout: the game's 9-minute answer limit
+// - a collect refused as "nothing finished" right after get_altering_works said finished (2026-11-27 13 times from
+//   the dashboard, 2026-12-01 in a run)
 const COLLECT_NOT_READY = new Set(['no_completed_work', 'no_completed_work_at_facility', 'not_completed_yet']);
-const COLLECT_WAITS = [2, 4, 6, 12, 12, 24];
+const SECOND = 1000;
+const RETRY_CHARGED = [5, 10, 30, 60, 300, 600, 900, 1800, 3600].map((s) => s * SECOND);
+const RETRY_FREE = 10 * SECOND;
+const READS = '';                 // the retry key of a free read's refusal (an action's is its item name)
+
+// what the widget shows while retrying (name = the item, '' for a free read)
+function retryLabel(code, name) {
+  const at = name ? `${name} · ` : '';
+  if (code === 'loading') return `${at}게임 로딩`;
+  if (code === 'timeout') return `${at}게임 응답 시간 초과`;
+  return `${at}수령할 완료 가공 없음`;
+}
+const retryable = (code, kind) => words.TRANSIENT.has(code) || (kind === 'collect' && COLLECT_NOT_READY.has(code));
 
 // a threading.Event
 class Flag {
@@ -77,15 +98,16 @@ async function makePlan(api, goals, recipes) {
 
 class Runner {
   // create with Runner.start(...) (the first reads are async)
-  constructor(api, plan, budget, stop, resume, emit, { poll = 5000 } = {}) {
-    Object.assign(this, { api, plan, budget, stop, resume, emit, poll });
+  constructor(api, plan, budget, stop, resume, emit, { poll = 5000, retryCharged = RETRY_CHARGED, retryFree = RETRY_FREE } = {}) {
+    Object.assign(this, { api, plan, budget, stop, resume, emit, poll, retryCharged, retryFree });
+    this.wingsBefore = null;      // the balance read just before the last paid call (refusedCost)
     this.pending = null;          // the Flag of the action in flight
     this.interrupted = null;
     this.cancelChain = Promise.resolve();
     this.attempts = 0;
     this.billableAttempts = 0;
     this.craftLimits = {};
-    this.collectTries = new Map();  // item -> collects refused as not ready in a row (collectNotReady)
+    this.retries = new Map();     // READS or an item -> refusals that clear by waiting, in a row (retry)
     this.atColhen = false;
     this.lastProgress = null;
     this.lastStock = new Counter();
@@ -102,7 +124,13 @@ class Runner {
   }
 
   async validateCharacter(allowLoading = false) {
-    const now = await this.api.who();
+    let now;
+    try {
+      now = await this.api.who();
+    } catch (error) {
+      if (allowLoading && error instanceof this.api.GameError && error.code === 'loading') return false;
+      throw error;
+    }
     if (now === this.who) return true;
     if (now === null && allowLoading) return false;
     throw new End('캐릭터나 접속 상태가 바뀌었습니다.');
@@ -124,6 +152,12 @@ class Runner {
   }
 
   activity() { return this.read('get_activity'); }
+
+  // free: true while the game answers "loading"
+  async loading() {
+    const result = await this.api.call('get_activity', null, { allowError: true });
+    return !!result && typeof result === 'object' && result.error === 'loading';
+  }
 
   async snapshot() {
     await this.validateCharacter();
@@ -164,7 +198,9 @@ class Runner {
   async action(command, body = null, paid = false, dispatched = null) {
     await this.validateCharacter();
     if (paid) {
-      if ((this.billableAttempts + 1) * COST > this.budget || await this.wings() < COST) throw new End('정령의 날개 한도 또는 잔액에 도달했습니다.', 'limit');
+      if ((this.billableAttempts + 1) * COST > this.budget) throw new End('정령의 날개 한도 또는 잔액에 도달했습니다.', 'limit');
+      this.wingsBefore = await this.wings();      // refusedCost measures a refusal's charge from here
+      if (this.wingsBefore < COST) throw new End('정령의 날개 한도 또는 잔액에 도달했습니다.', 'limit');
       await this.validateCharacter();
     }
     const finished = new Flag();
@@ -226,9 +262,9 @@ class Runner {
     const text = kind === 'loading' ? '게임 로딩을 기다립니다.' : '게임 화면의 팝업을 닫아 주세요.';
     this.emit('blocked', text, { kind, manual: !observable });
     while (!await this.stop.wait(this.poll)) {
-      if (!await this.validateCharacter(true)) continue;
+      if (!await this.validateCharacter(true) || await this.loading()) continue;
       if (dialogue(await this.activity())) continue;
-      if (observable || this.resume.isSet()) { this.emit('running', '시나리오를 다시 진행합니다.'); return; }
+      if (observable || this.resume.isSet()) { this.emit('running', '시나리오를 다시 진행합니다.', { resumed: true }); return; }
     }
   }
 
@@ -244,11 +280,15 @@ class Runner {
       await this.pause(kind, kind === 'loading' || (kind !== 'continuous_run_limit' && dialogue(await this.activity())));
     } else if (error || ['stopped_by_user', 'stopped'].includes(result.result)) {
       const { text, detail } = words.refusal(result);
-      throw new End(`${action.name} · ${text}`, null, detail);
+      const end = new End(`${action.name} · ${text}`, null, detail);
+      if (retryable(error, action.kind)) end.retry = { code: error, key: action.name, paid: action.kind !== 'collect' };
+      throw end;
     } else if (action.kind === 'alter' && result.result !== 'started') {
       throw new End(`${action.name} 가공 등록 결과를 확인할 수 없습니다.`);
     } else if (action.kind === 'gather' && !result.gained) {
       throw new End(`${action.name} 채집 수량을 확인할 수 없습니다.`);
+    } else {
+      this.cleared(action.name);
     }
   }
 
@@ -267,8 +307,15 @@ class Runner {
         const tick = await Promise.race([future.then(() => false, () => false), sleep(this.poll).then(() => true)]);
         if (!tick || done) break;
         if (interrupted || !dispatched.isSet() || this.stop.isSet()) continue;
-        const snapshot = await this.snapshot();
-        const next = await this.choose(false, snapshot, true);
+        let snapshot, next;
+        try {
+          snapshot = await this.snapshot();
+          next = await this.choose(false, snapshot, true);
+        } catch (error) {
+          // the gather goes on through a map change's loading: look again next poll (2026-12-01 17:49 ended a run)
+          if (this.retryOf(error)?.code === 'loading') continue;
+          throw error;
+        }
         if (['collect', 'alter', 'craft', 'done'].includes(next.kind) || this.gatherDone(action, snapshot)) {
           const stopped = await this.interrupt();
           interrupted = stopped !== null && !stopped.error;
@@ -327,20 +374,51 @@ class Runner {
     }
   }
 
-  // a collect refused as not ready (free): wait, then the loop reads the works again; -> true to go on.
-  // Ends after COLLECT_WAITS; a collect that goes through starts the count over.
-  async collectNotReady(result, action) {
-    if (!COLLECT_NOT_READY.has(result.error)) {
-      if (!result.error) this.collectTries.delete(action.name);
-      return false;
+  // -> { code, key, detail } when the error is a refusal that clears by waiting, else null
+  retryOf(error) {
+    if (error instanceof End && error.retry) return { ...error.retry, detail: error.detail };
+    if (error instanceof this.api.GameError && words.TRANSIENT.has(error.code)) return { code: error.code, key: READS, paid: false, detail: error.message };
+    return null;
+  }
+
+  // the wings the last refused paid call took, measured (free get_currencies, read again while the game loads);
+  // -> 0 for a free call, null if stopped before it could be read. A paid call that took none is not counted
+  // toward the limit (as the connector's invalid_count).
+  async refusedCost(retry) {
+    if (!retry.paid) return 0;
+    for (;;) {
+      try {
+        const taken = Math.max(0, this.wingsBefore - await this.wings());
+        if (!taken) this.billableAttempts -= 1;
+        return taken;
+      } catch (error) {
+        if (this.retryOf(error)?.code !== 'loading') throw error;
+      }
+      if (await this.stop.wait(this.retryFree)) return null;
     }
-    const tries = (this.collectTries.get(action.name) ?? 0) + 1;
-    const detail = words.refusal(result).detail;
-    if (tries > COLLECT_WAITS.length) throw new End(`${action.name} · 수령이 계속 거절됩니다. 게임에서 가공 시설을 확인해 주세요.`, null, detail);
-    this.collectTries.set(action.name, tries);
-    this.emit('running', `${action.name} · 수령할 완료 가공이 없음 — 다시 확인 중`, { detail });
-    await this.stop.wait(COLLECT_WAITS[tries - 1] * this.poll);
-    return true;
+  }
+
+  // a refusal that clears by waiting: the widget's 일시 중지 (kind 'retry': a toast and the webhook's timer on the first
+  // only), wait, and the loop starts over from its free reads. Never ends the run by itself.
+  async retry(retry) {
+    const { code, key, detail } = retry;
+    this.atColhen = false;
+    const taken = await this.refusedCost(retry);
+    if (taken === null) return;
+    const state = this.retries.get(key) ?? { tries: 0, charged: 0 };
+    state.tries += 1;
+    if (taken) state.charged += 1;
+    this.retries.set(key, state);
+    const wait = taken ? this.retryCharged[Math.min(state.charged, this.retryCharged.length) - 1] : this.retryFree;
+    this.emit('blocked', `${retryLabel(code, key)} · 다시 시도합니다.`, { kind: 'retry', manual: false, retry: state.tries,
+      next: Date.now() + wait, ...(taken && { taken }), ...(detail && { detail }) });
+    await this.stop.wait(wait);
+  }
+
+  // key went through: its steps start over, and the pause ends when nothing is left waiting
+  cleared(key) {
+    if (!this.retries.delete(key) || this.retries.size) return;
+    this.emit('running', '시나리오를 다시 진행합니다.', { resumed: true });
   }
 
   async run() {
@@ -352,48 +430,60 @@ class Runner {
   }
 
   async loop() {
-    let filling = true;
-    let notifiedPowder = 0;
+    const state = { filling: true, notifiedPowder: 0 };
     while (!this.stop.isSet()) {
-      if (dialogue(await this.activity())) { await this.pause('dialogue', true); continue; }
-      const snapshot = await this.snapshot();
-      const action = await this.choose(filling, snapshot);
-      if (action.kind === 'done') return DONE;
-      if (action.kind === 'stalled') {
-        if (action.name === TANNIN) return `타닌 가루가 ${action.count}개 부족합니다. 나뭇가지를 직접 분해한 뒤 다시 시작해 주세요.`;
-        if (action.name) return `${action.name} 부산물을 얻을 수 있는 채집 대상을 시나리오에서 찾지 못했습니다.`;
-        return '진행할 수 있는 제작·가공·채집이 없습니다.';
-      }
-      if (action.kind === 'decompose' && action.count !== notifiedPowder) {
-        notifiedPowder = action.count;
-        this.emit('manual', `타닌 가루가 ${action.count}개 부족합니다. 나뭇가지를 직접 분해해 주세요.`);
-      }
-      if (action.kind === 'wait' || action.kind === 'decompose') {
-        this.emit('work', '', { path: this.plan.taskPath(action, ...snapshot) });
-        filling = false;
-        await this.stop.wait(this.poll);
-        continue;
-      }
-      const label = { alter: '가공 등록', collect: '수령', gather: '채집', craft: '제작' }[action.kind];
-      this.emit('running', `${action.name} · ${label}`, { path: this.plan.taskPath(action, ...snapshot) });
-      if (action.kind === 'gather') {
-        filling = false;
-        await this.gather(action);
-      } else if (action.kind === 'craft') {
-        this.atColhen = false;
-        await this.craft(action);
-      } else {
-        this.atColhen = false;
-        const command = action.kind === 'alter' ? 'execute_altering' : 'complete_altering_work';
-        const result = await this.action(command, { displayName: action.name }, action.kind === 'alter');
-        if (this.stop.isSet()) break;
-        if (action.kind === 'collect' && await this.collectNotReady(result, action)) continue;
-        await this.inspect(result, action);
-        const product = this.plan.names[action.name];
-        if (filling !== true && product) filling = this.plan.recipes[product].facility;
+      try {
+        const said = await this.step(state);
+        if (said !== undefined) return said;
+      } catch (error) {
+        const retry = this.retryOf(error);
+        if (!retry || this.stop.isSet()) throw error;
+        await this.retry(retry);
       }
     }
     return '시나리오를 중지했습니다.';
+  }
+
+  // one turn of the loop: -> the ending text, or undefined to go on
+  async step(state) {
+    if (dialogue(await this.activity())) { await this.pause('dialogue', true); return undefined; }
+    const snapshot = await this.snapshot();
+    this.cleared(READS);
+    const action = await this.choose(state.filling, snapshot);
+    if (action.kind === 'done') return DONE;
+    if (action.kind === 'stalled') {
+      if (action.name === TANNIN) return `타닌 가루가 ${action.count}개 부족합니다. 나뭇가지를 직접 분해한 뒤 다시 시작해 주세요.`;
+      if (action.name) return `${action.name} 부산물을 얻을 수 있는 채집 대상을 시나리오에서 찾지 못했습니다.`;
+      return '진행할 수 있는 제작·가공·채집이 없습니다.';
+    }
+    if (action.kind === 'decompose' && action.count !== state.notifiedPowder) {
+      state.notifiedPowder = action.count;
+      this.emit('manual', `타닌 가루가 ${action.count}개 부족합니다. 나뭇가지를 직접 분해해 주세요.`);
+    }
+    if (action.kind === 'wait' || action.kind === 'decompose') {
+      this.emit('work', '', { path: this.plan.taskPath(action, ...snapshot) });
+      state.filling = false;
+      await this.stop.wait(this.poll);
+      return undefined;
+    }
+    const label = { alter: '가공 등록', collect: '수령', gather: '채집', craft: '제작' }[action.kind];
+    this.emit('running', `${action.name} · ${label}`, { path: this.plan.taskPath(action, ...snapshot) });
+    if (action.kind === 'gather') {
+      state.filling = false;
+      await this.gather(action);
+    } else if (action.kind === 'craft') {
+      this.atColhen = false;
+      await this.craft(action);
+    } else {
+      this.atColhen = false;
+      const command = action.kind === 'alter' ? 'execute_altering' : 'complete_altering_work';
+      const result = await this.action(command, { displayName: action.name }, action.kind === 'alter');
+      if (this.stop.isSet()) return undefined;
+      await this.inspect(result, action);
+      const product = this.plan.names[action.name];
+      if (state.filling !== true && product) state.filling = this.plan.recipes[product].facility;
+    }
+    return undefined;
   }
 }
 
@@ -429,4 +519,4 @@ async function runScenario({ api, request, recipes, stop, resume, emit, poll, on
   return { runner, text, spent, attempts: runner.attempts, outcome, detail };
 }
 
-module.exports = { Runner, End, Flag, makePlan, validateBudget, runScenario, dialogue, COST, MAX_BUDGET };
+module.exports = { Runner, End, Flag, makePlan, validateBudget, runScenario, dialogue, COST, MAX_BUDGET, RETRY_CHARGED, RETRY_FREE };

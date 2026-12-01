@@ -56,6 +56,7 @@ let game = {};
 let active = false;
 let blocked = false;
 let needsResume = false;
+let retrying = null;              // { next, tries }: a refusal the runner tries again at next (epoch ms)
 let stopping = null;
 let stopWarning = '';
 let quitting = false;
@@ -120,6 +121,7 @@ function setActive(on) {
   if (on === active) return;
   active = on;
   blocked = false;
+  retrying = null;
   needsResume = false;
   stopping = null;
   stopWarning = '';
@@ -205,8 +207,10 @@ function onScenarioStatus(info) {
   }
   blocked = info.state === 'blocked';
   needsResume = !stopping && blocked && info.manual;
+  // a refusal the runner tries again (runner.js retry): the tooltip counts down to the next try; a toast on the first only
+  retrying = blocked && info.kind === 'retry' && Number.isFinite(info.next) ? { next: info.next, tries: info.retry } : null;
   publishActivity();
-  if (blocked) toast?.notify({ text: info.text, level: 'action', log: entry?.id });
+  if (blocked && !(info.kind === 'retry' && info.retry > 1)) toast?.notify({ text: info.text, level: 'action', log: entry?.id });
 }
 
 function saveScenarios(next) {
@@ -295,6 +299,14 @@ function showLockTip(text) {
   showTip(typeof text === 'string' && !hidden && !menu?.isOpen() && lock.state().hint === 'big' ? text : null);
 }
 
+// "다음 시도 3분 뒤 · 4회째" (rounded up; under a minute in seconds)
+function retryTip(now = Date.now()) {
+  if (!retrying) return '';
+  const left = Math.max(0, retrying.next - now);
+  const when = left < 60000 ? `${Math.ceil(left / 1000)}초` : `${Math.ceil(left / 60000)}분`;
+  return `다음 시도 ${when} 뒤 · ${retrying.tries}회째`;
+}
+
 function sampleWorkTip(point) {
   if (!active) return;
   const { x, y, width, height } = win.getBounds();
@@ -302,7 +314,7 @@ function sampleWorkTip(point) {
   const canShow = overWidget && win.isVisible() && !dock?.active() && !menu?.isOpen() && !editor?.isOpen() && !webhooks?.isOpen() &&
     !logUi?.window()?.isVisible();
   const status = stopping === 'finish' ? '종료 예정 · 한 번 더 누르면 강제 중단' : stopping === 'force'
-    ? stopWarning || '현재 작업 중단 요청 중' : blocked ? '작업 일시 중지' : '';
+    ? stopWarning || '현재 작업 중단 요청 중' : blocked ? ['작업 일시 중지', retryTip()].filter(Boolean).join(' · ') : '';
   const path = [workPath.join('\n> '), status].filter(Boolean).join('\n');
   showTip(canShow ? path : null);
 }

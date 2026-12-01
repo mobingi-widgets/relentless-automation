@@ -4,6 +4,7 @@
 'use strict';
 
 const REFUSALS = {
+  loading: '게임 로딩 중입니다.',
   no_completed_work: '수령할 완료 가공이 없습니다.',
   no_completed_work_at_facility: '수령할 완료 가공이 없습니다.',
   not_completed_yet: '가공이 아직 끝나지 않았습니다.',
@@ -30,6 +31,10 @@ const REFUSALS = {
   canceled: '게임에서 취소되었습니다.',
   blocked: '게임 화면의 팝업 때문에 멈췄습니다.',
 };
+// refusals that clear by waiting: the runner pauses and tries again (runner.js retry), for any command. The collect's
+// "nothing finished" is one too, for a collect only (runner.js COLLECT_NOT_READY).
+const TRANSIENT = new Set(['loading', 'timeout']);
+
 const EXITS = {
   2: '커넥터 요청 형식 오류입니다.',
   3: '게임에서 취소되었습니다.',
@@ -57,4 +62,4 @@ function failure(error) {
   return { text: message, detail: null };
 }
 
-module.exports = { REFUSALS, refusal, failure };
+module.exports = { REFUSALS, TRANSIENT, refusal, failure };
