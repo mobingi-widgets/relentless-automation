@@ -69,9 +69,11 @@ test('upper leather counts powder for both grades and uses no hide gathering', a
 
 test('partial queue waits without parallel work and refills before departure', async () => {
   const works = [...queue(METAL, '강철괴', false, 6), ...queue(METAL, '철괴(철 광석)', true, 1)];
-  same(await choose([{ ...STEEL, options: [] }], { 석탄: 4 }, works, true), Action('wait'));
+  // user 12-01: 7 full with a finished one and 강철괴 to register after it -> collect now (was: wait behind the live ones)
+  same(await choose([{ ...STEEL, options: [] }], { 석탄: 4 }, works, true), Action('collect', '철괴(철 광석)'));
+  same(await choose([{ ...STEEL, options: [] }], { 석탄: 4 }, works.slice(1), true), Action('wait'));
   same(await choose([STEEL], { 석탄: 4 }, works, true), Action('collect', '철괴(철 광석)'));
-  same(await choose([STEEL], { '철 광석': 10 }, works, true), Action('gather', '석탄'));
+  same(await choose([STEEL], { '철 광석': 10 }, works, true), Action('collect', '철괴(철 광석)'));     // (user 12-01, was: gather 석탄)
 });
 
 test('live gather ignores partial queues except output needed for crafting', async () => {
@@ -235,4 +237,16 @@ test('branches use needed logs first, then excess or colhen', async () => {
 
 test('the alter recipes in the app match the built-in ones they extend', () => {
   for (const name of Object.keys(ALTER_RECIPES)) assert.ok(!RECIPES[name], `${name} is not duplicated`);
+});
+
+test('a full queue with finished works collects now when something waits to be registered (user 12-01)', async () => {
+  const works = [...queue(METAL, '강철괴', false, 6), ...queue(METAL, '강철괴', true, 1)];
+  const stock = { 철괴: 30, 석탄: 30 };
+  same(await choose([{ ...STEEL, quantity: 300 }], stock, works), Action('collect', '강철괴'));
+  // with room left it still batches: the same finished work waits behind the live ones
+  const roomy = [...queue(METAL, '강철괴', false, 5), ...queue(METAL, '강철괴', true, 1)];
+  assert.notDeepEqual({ ...await choose([{ ...STEEL, quantity: 300 }], stock, roomy) }, { ...Action('collect', '강철괴') });
+  // nothing to register: no hurry
+  const s = C({});
+  same(await new Plan([{ ...STEEL, quantity: 300 }], RECIPES).next(s, s, works, no, no), Action('wait'));
 });

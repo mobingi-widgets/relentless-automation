@@ -300,6 +300,14 @@ class Plan {
         earned = this.counts(finished);
         if ([...earned.keys()].some((k) => toCollect.has(k))) return Action('collect', finished[0].DisplayName);
       }
+      // a full queue (7) with finished works: collect now to make room when something waits to be registered there
+      // (user 2026-12-01: finished works must not stop registering; a queue with room still collects in batches)
+      if (finished.length && !gatheringActive && queue.length >= QUEUE_LIMIT) {
+        const remaining = works.filter((w) => !finished.includes(w));
+        for (const name of this.candidates(facility, stock.plus(earned), usable.plus(earned), remaining)) {
+          if (await alterable(this.workOf(name), true)) return Action('collect', finished[0].DisplayName);
+        }
+      }
       const visiting = !gatheringActive && (filling === true || filling === facility);
       if (live && !visiting) continue;
       if (finished.length) {
