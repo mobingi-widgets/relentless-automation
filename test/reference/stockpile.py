@@ -252,14 +252,11 @@ class Plan:
                 earned = self.counts(finished)
                 if to_collect & earned.keys():
                     return Action("collect", finished[0]["DisplayName"])
-            # a full queue (7) with finished works: collect now to make room when something waits to be registered
-            # there (user 2026-12-01: finished works must not stop registering) - the Node planner's same rule
-            if finished and not gathering_active and len(queue) >= QUEUE_LIMIT:
-                remaining = [work for work in works if work not in finished]
-                for name in self.candidates(facility, stock + earned, usable + earned, remaining):
-                    if alterable(self.recipes[name].get("work", name), True):
-                        return Action("collect", finished[0]["DisplayName"])
             visiting = not gathering_active and (filling is True or filling == facility)
+            # finished works behind live ones wait only while there is gathering to do (running or planned next);
+            # otherwise collect now (user 2026-12-01) - the Node planner's same rule
+            if live and finished and not gathering_active and not planned_gather():
+                return Action("collect", finished[0]["DisplayName"])
             if live and not visiting:
                 continue
             if finished:

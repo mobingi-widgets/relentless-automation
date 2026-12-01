@@ -128,8 +128,8 @@ async function makePlan(api, goals, recipes) {
 class Runner {
   // create with Runner.start(...) (the first reads are async)
   constructor(api, plan, budget, stop, resume, emit,
-    { poll = 5000, retryCharged = RETRY_CHARGED, retryFree = RETRY_FREE, weightPoll = WEIGHT_POLL } = {}) {
-    Object.assign(this, { api, plan, budget, stop, resume, emit, poll, retryCharged, retryFree, weightPoll });
+    { poll = 5000, retryCharged = RETRY_CHARGED, retryFree = RETRY_FREE, weightPoll = WEIGHT_POLL, recheck = 3 * SECOND } = {}) {
+    Object.assign(this, { api, plan, budget, stop, resume, emit, poll, retryCharged, retryFree, weightPoll, recheck });
     this.weight = null;           // the bag in % (measureWeight), the last good reading
     this.lastNote = '';
     this.wingsBefore = null;      // the balance read just before the last paid call (refusedCost)
@@ -169,7 +169,20 @@ class Runner {
     // the game reports zeroed vitals while it loads (tools/tasks/gather.py): wait it out as a loading refusal, never
     // as a changed character - a different character is a real value that differs
     if (now === null) throw loadingEnd();
-    throw new End('캐릭터나 접속 상태가 바뀌었습니다.');
+    // a different real value: read once more after a moment (free) and end only if it differs again - one odd read
+    // must not end a run (user 12-01: three such ends in a day, character unchanged). The app log's detail says what
+    // was read (bag max weight | class - no names).
+    const first = now;
+    if (await this.stop.wait(this.recheck)) return true;
+    let again;
+    try {
+      again = await this.api.who();
+    } catch (error) {
+      again = `오류 ${error?.code ?? error?.message ?? error}`;
+    }
+    if (again === this.who) return true;
+    if (again === null) throw loadingEnd();
+    throw new End('캐릭터나 접속 상태가 바뀌었습니다.', null, `시작 ${this.who} · 받은 값 ${first} · 다시 읽은 값 ${again}`);
   }
 
   read(command, body = null) { return this.api.call(command, body); }

@@ -64,7 +64,7 @@ class FakeConnector {
 
 const start = (api, plan, budget, o = {}) =>
   Runner.start(api, plan, budget, o.stop ?? new Flag(), o.resume ?? new Flag(), o.emit ?? quiet,
-    { poll: o.poll ?? 5, retryCharged: o.retryCharged ?? [1, 2, 3], retryFree: o.retryFree ?? 1, weightPoll: o.weightPoll ?? 1 });
+    { poll: o.poll ?? 5, retryCharged: o.retryCharged ?? [1, 2, 3], retryFree: o.retryFree ?? 1, weightPoll: o.weightPoll ?? 1, recheck: o.recheck ?? 1 });
 
 test('graceful stop leaves the current gather running and starts no new work', async () => {
   const started = new Flag();
@@ -306,12 +306,21 @@ test('a dialogue pause resumes on free activity reads', async () => {
   assert.deepEqual(events, [['blocked', { kind: 'dialogue', manual: false }], ['running', { resumed: true }]]);
 });
 
-test('a changed character stops the run before any paid call', async () => {
+test('a changed character stops the run before any paid call; the detail says what was read (no names)', async () => {
   const api = new FakeConnector();
   const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 50);
   api.who = async () => '2090|other';
-  await assert.rejects(runner.run(), /캐릭터/);
+  await assert.rejects(runner.run(), (e) => /캐릭터/.test(e.message) && e.detail === '시작 1000|test · 받은 값 2090|other · 다시 읽은 값 2090|other');
   assert.deepEqual(api.commands, []);
+});
+
+test('one odd character read is read again a moment later and the run goes on (user 12-01)', async () => {
+  const api = new FakeConnector();
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 5);
+  let reads = 0;
+  api.who = async () => (reads++ === 1 ? '2090|other' : '1000|test');
+  assert.equal(await runner.run(), '비축 목표를 달성했습니다.');
+  assert.equal(api.paid, 1);
 });
 
 test('the worker speaks the old pipe: request line in, status lines, then ended with the measured spend', async () => {
