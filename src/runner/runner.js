@@ -41,11 +41,13 @@ const RETRY_FREE = 10 * SECOND;
 const READS = '';                 // the retry key of a free read's refusal (an action's is its item name)
 
 // what the widget shows while retrying (name = the item, '' for a free read)
-function retryLabel(code, name) {
+function retryText(code, name) {
   const at = name ? `${name} · ` : '';
-  if (code === 'loading') return `${at}게임 로딩`;
-  if (code === 'timeout') return `${at}게임 응답 시간 초과`;
-  return `${at}수령할 완료 가공 없음`;
+  if (code === 'loading') return `${at}게임 로딩 · 다시 시도합니다.`;
+  if (code === 'timeout') return `${at}게임 응답 시간 초과 · 다시 시도합니다.`;
+  // user 12-01: "지금 상태에서는 할 수 없음" (a popup open, …) pauses too
+  if (code === 'invalid_state' || code === 'not_available') return `${at}지금 상태에서는 할 수 없습니다 · 게임 화면을 확인해 주세요. 풀리면 다시 진행합니다.`;
+  return `${at}수령할 완료 가공 없음 · 다시 시도합니다.`;
 }
 const retryable = (code, kind) => words.TRANSIENT.has(code) || (kind === 'collect' && COLLECT_NOT_READY.has(code));
 
@@ -133,6 +135,13 @@ class Runner {
     }
     if (now === this.who) return true;
     if (now === null && allowLoading) return false;
+    if (now === null) {
+      // the game reports zeroed vitals while it loads (tools/tasks/gather.py): wait it out as a loading refusal, never
+      // as a changed character - a different character is a real value that differs
+      const end = new End('게임 로딩 중입니다.');
+      end.retry = { code: 'loading', key: READS, paid: false };
+      throw end;
+    }
     throw new End('캐릭터나 접속 상태가 바뀌었습니다.');
   }
 
@@ -403,6 +412,8 @@ class Runner {
   async retry(retry) {
     const { code, key, detail } = retry;
     this.atColhen = false;
+    // a gather the refusal cut away from (its stop request refused too) runs to its end before anything else is sent
+    if (this.outstanding) await this.outstanding;
     const taken = await this.refusedCost(retry);
     if (taken === null) return;
     const state = this.retries.get(key) ?? { tries: 0, charged: 0 };
@@ -410,7 +421,7 @@ class Runner {
     if (taken) state.charged += 1;
     this.retries.set(key, state);
     const wait = taken ? this.retryCharged[Math.min(state.charged, this.retryCharged.length) - 1] : this.retryFree;
-    this.emit('blocked', `${retryLabel(code, key)} · 다시 시도합니다.`, { kind: 'retry', manual: false, retry: state.tries,
+    this.emit('blocked', retryText(code, key), { kind: 'retry', manual: false, retry: state.tries,
       next: Date.now() + wait, ...(taken && { taken }), ...(detail && { detail }) });
     await this.stop.wait(wait);
   }

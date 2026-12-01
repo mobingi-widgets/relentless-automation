@@ -402,6 +402,18 @@ test('loading on a free read pauses (no wings, no paid call meanwhile) and goes 
   assert.equal(api.commands[0], 'execute_altering');
 });
 
+test('zeroed vitals while loading (who -> null) pause as loading, not as a changed character', async () => {
+  const api = new FakeConnector();
+  let blanks = 0;
+  api.who = async () => (blanks++ >= 2 && blanks <= 4 ? null : '1000|test');
+  const events = [];
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 5,
+    { emit: (state, text, data = {}) => events.push({ state, text, ...data }), poll: 1 });
+  assert.equal(await runner.run(), '비축 목표를 달성했습니다.');
+  assert.ok(events.some((e) => e.kind === 'retry' && e.text === '게임 로딩 · 다시 시도합니다.'));
+  assert.equal(api.paid, 1);
+});
+
 // a paid call refused "loading": the wings measured before and after decide the wait
 class PaidLoading extends FakeConnector {
   constructor(refusals, charge) { super(); this.refusals = refusals; this.charge = charge; this.taken = 0; }
@@ -428,6 +440,24 @@ test('a paid refusal that took wings waits longer each time (measured); one that
     assert.deepEqual(retries.map((e) => e.taken), Array(4).fill(charge || undefined));
     retries.forEach((e, i) => assert.ok(Math.abs(e.next - e.at - waits[i]) <= 2, `charge ${charge} wait ${i}: ${e.next - e.at}`));
     assert.equal(api.commands.filter((c) => c === 'execute_altering').length, 5);
+  }
+});
+
+test('"not now" (invalid_state / not_available) pauses and goes on when it clears (user 12-01)', async () => {
+  for (const code of ['invalid_state', 'not_available']) {
+    const api = new PaidLoading(2, 0);
+    const call = api.call.bind(api);
+    api.call = async (command, body, o) => {
+      const result = await call(command, body, o);
+      return result?.error === 'loading' ? { error: code, message: 'Not available right now.' } : result;
+    };
+    const events = [];
+    const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 5,
+      { emit: (state, text, data = {}) => events.push({ state, text, ...data }), poll: 1 });
+    assert.equal(await runner.run(), '비축 목표를 달성했습니다.', code);
+    const retries = events.filter((e) => e.kind === 'retry');
+    assert.deepEqual(retries.map((e) => e.text), Array(2).fill('강철괴 · 지금 상태에서는 할 수 없습니다 · 게임 화면을 확인해 주세요. 풀리면 다시 진행합니다.'));
+    assert.ok(retries.every((e) => e.detail.startsWith(`${code}: `)));
   }
 });
 

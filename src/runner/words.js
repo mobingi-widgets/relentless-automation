@@ -33,7 +33,8 @@ const REFUSALS = {
 };
 // refusals that clear by waiting: the runner pauses and tries again (runner.js retry), for any command. The collect's
 // "nothing finished" is one too, for a collect only (runner.js COLLECT_NOT_READY).
-const TRANSIENT = new Set(['loading', 'timeout']);
+// invalid_state / not_available: "not now" (a popup open, …) - user 12-01: pause until it clears, not end.
+const TRANSIENT = new Set(['loading', 'timeout', 'invalid_state', 'not_available']);
 
 const EXITS = {
   2: '커넥터 요청 형식 오류입니다.',
