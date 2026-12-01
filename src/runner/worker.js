@@ -1,14 +1,15 @@
 // worker.js - the scenario runner behind the same JSON-lines pipe the first (Python) runner had, but in this process:
 // spawnWorker() hands scenario-process.js a child-process look-alike. stdin: the request line { goals, budget }, then
 // "finish" | "stop" (finish the current work), "force" (ask the game to stop it now), "resume"; stdout: one JSON line
-// per status, the last { state: 'ended', text, spent, attempts }; then 'close'.
+// per status, the last { state: 'ended', text, spent, attempts, outcome } (runner.js); then 'close'.
 'use strict';
 
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const { createInterface } = require('node:readline');
 const connectorLib = require('./connector');
-const { Flag, runScenario } = require('./runner');
+const { End, Flag, runScenario } = require('./runner');
+const words = require('./words');
 const RECIPES = require('./recipes.json');
 
 function spawnWorker({ api = connectorLib.create(), poll } = {}) {
@@ -42,9 +43,12 @@ function spawnWorker({ api = connectorLib.create(), poll } = {}) {
       const emit = (state, text, data) => publish(state, text, data);
       const result = await runScenario({ api, request, recipes: RECIPES, stop, resume, emit, poll,
         onRunner: (r) => { runner = r; } });
-      publish('ended', result.text, { spent: result.spent, attempts: result.attempts });
+      publish('ended', result.text, { spent: result.spent, attempts: result.attempts, outcome: result.outcome,
+        ...(result.detail && { detail: result.detail }) });
     } catch (error) {
-      publish('ended', String(error && error.message || error), { spent: null });
+      // before the run starts (the plan, the character): End is Korean already; the connector's errors are not
+      const said = error instanceof End ? { text: error.message, detail: error.detail } : words.failure(error);
+      publish('ended', said.text, { spent: null, outcome: 'problem', ...(said.detail && { detail: said.detail }) });
     } finally {
       child.stdout.end();
       setImmediate(() => child.emit('close', 0));

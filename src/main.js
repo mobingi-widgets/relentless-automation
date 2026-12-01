@@ -181,7 +181,8 @@ function onScenarioStatus(info) {
   if (info.state === 'work') return;
   const severity = ['blocked', 'manual', 'stop-warning'].includes(info.state) ? 'warn' : 'info';
   const spent = Number.isInteger(info.spent) ? ` · 정령의 날개 ${info.spent}개 사용` : '';
-  const entry = log?.log(severity, NAME, `${info.text}${spent}`);
+  // detail: the game's own words (English) - the app log's detail only, never a toast (runner/words.js)
+  const entry = log?.log(severity, NAME, `${info.text}${spent}`, ...(typeof info.detail === 'string' ? [info.detail] : []));
   if (info.state === 'stop-warning') {
     stopWarning = info.text;
     toast?.notify({ text: info.text, level: 'action', log: entry?.id });

@@ -23,7 +23,7 @@ function create(onStatus, spawnWorker = () => runnerWorker.spawnWorker()) {
     worker.stdin.on('error', () => {});
     worker.on('close', () => {
       child = null;
-      onStatus(result ?? { state: 'ended', spent: null, text: error || '시나리오 실행기가 종료되었습니다.' });
+      onStatus(result ?? { state: 'ended', spent: null, outcome: 'problem', text: error || '시나리오 실행기가 종료되었습니다.' });
     });
     worker.stdin.write(`${JSON.stringify({ goals, budget })}\n`);
     return true;

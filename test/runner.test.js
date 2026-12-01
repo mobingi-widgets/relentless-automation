@@ -325,7 +325,86 @@ test('the worker speaks the old pipe: request line in, status lines, then ended 
   assert.equal(ended.text, '비축 목표를 달성했습니다.');
   assert.equal(ended.spent, 5);
   assert.equal(ended.attempts, 1);
+  assert.equal(ended.outcome, 'done');
   assert.ok(lines.some((l) => l.state === 'progress' && l.percent === 100));
+});
+
+// the user's run 2026-12-01: the list said 옷감+ was finished, the collect said "The specified facility has no
+// completed altering work to collect." and the run ended with that English on screen
+class NotReady extends FakeConnector {
+  constructor(refusals, error = 'no_completed_work_at_facility') { super(); this.refusals = refusals; this.error = error; }
+  async call(command, body) {
+    if (command === 'complete_altering_work' && this.refusals > 0) {
+      this.refusals -= 1;
+      this.commands.push(command);
+      return { error: this.error, message: 'The specified facility has no completed altering work to collect.' };
+    }
+    return super.call(command, body);
+  }
+}
+const ENGLISH = /[A-Za-z]{4,}/;
+
+test('a collect refused as not ready waits, looks again and goes on (free, Korean on screen)', async () => {
+  const api = new NotReady(2);
+  const events = [];
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 5,
+    { emit: (state, text, data = {}) => events.push({ state, text, ...data }), poll: 1 });
+  assert.equal(await runner.run(), '비축 목표를 달성했습니다.');
+  assert.deepEqual(api.commands, ['execute_altering', 'complete_altering_work', 'complete_altering_work', 'complete_altering_work']);
+  assert.equal(api.paid, 1);
+  const retries = events.filter((e) => /다시 확인 중/.test(e.text));
+  assert.equal(retries.length, 2);
+  for (const e of retries) {
+    assert.equal(e.state, 'running');
+    assert.doesNotMatch(e.text, ENGLISH);
+    assert.match(e.detail, /^no_completed_work_at_facility: The specified facility/);
+  }
+});
+
+test('a collect that stays refused ends after the waits, in Korean, the game text only as detail', async () => {
+  const api = new NotReady(Infinity);
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 5, { poll: 1 });
+  await assert.rejects(runner.run(), (e) => e instanceof End && /옷감|강철괴/.test(e.message) && /수령이 계속 거절/.test(e.message) &&
+    !ENGLISH.test(e.message) && /The specified facility/.test(e.detail));
+  assert.equal(api.commands.filter((c) => c === 'complete_altering_work').length, 7);
+});
+
+test('other refusals end with Korean; an unknown code says so, its text only in the detail', async () => {
+  for (const [error, expected] of [['overweight', /가방이 너무 무겁습니다/], ['brand_new_code', /게임이 요청을 거절했습니다/]]) {
+    const api = new NotReady(1, error);
+    const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 5, { poll: 1 });
+    await assert.rejects(runner.run(), (e) => expected.test(e.message) && !ENGLISH.test(e.message.replace(error, '')) &&
+      e.detail.startsWith(`${error}: The specified`));
+  }
+});
+
+test('words.failure: connector exits and refusals in Korean, the raw message as detail', () => {
+  const words = require('../src/runner/words');
+  assert.deepEqual(words.failure(new MMError('get_items -> exit 5 (disconnected)')),
+    { text: '게임 연결이 끊겼습니다. 게임 실행과 MM AI 에이전트 설정을 확인해 주세요.', detail: 'get_items -> exit 5 (disconnected)' });
+  assert.equal(words.failure(new GameError('not_in_field', 'You are in housing')).text, '집 안에서는 할 수 없습니다. 필드로 나가 주세요.');
+  assert.equal(words.failure(new MMError('MabinogiMobile_CLI.exe를 찾지 못했습니다.')).detail, null);
+  assert.deepEqual(words.failure(new Error('socket hang up')), { text: '게임 응답을 확인하지 못했습니다.', detail: 'socket hang up' });
+});
+
+test('the ended line says why: limit (wing limit reached) / problem (a changed character)', async () => {
+  const ended = async (api, budget) => {
+    const child = spawnWorker({ api, poll: 1 });
+    const lines = [];
+    createInterface({ input: child.stdout }).on('line', (l) => lines.push(JSON.parse(l)));
+    const closed = new Promise((r) => child.on('close', r));
+    child.stdin.write(`${JSON.stringify({ goals: [{ ...STEEL, quantity: 186 }], budget })}\n`);
+    await closed;
+    await sleep(5);
+    return lines.at(-1);
+  };
+  assert.equal((await ended(new FakeConnector(), 0)).outcome, 'limit');
+  const other = new FakeConnector();
+  let reads = 0;
+  other.who = async () => (reads++ < 2 ? '1000|test' : '2090|other');
+  const line = await ended(other, 50);
+  assert.equal(line.outcome, 'problem');
+  assert.match(line.text, /캐릭터/);
 });
 
 test('the worker refuses a budget it cannot read, before reading the game', async () => {

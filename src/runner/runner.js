@@ -9,12 +9,24 @@
 'use strict';
 
 const { Plan, Counter, PRODUCTS, CRAFT_ITEMS, BRANCH, TANNIN, COLHEN_WAYPOINT, COLHEN_LOG } = require('./stockpile');
+const words = require('./words');
 
 const COST = 5;
 const MAX_BUDGET = 10000;
 const MAX_CRAFT_REQUEST = 2147483647;
+const DONE = '비축 목표를 달성했습니다.';
 
-class End extends Error {}
+// code: 'limit' = the wing limit or balance was reached (main.js: a 중단 alert, sent once); detail: the game's own
+// words for the app log only (words.js - the message itself is always Korean)
+class End extends Error {
+  constructor(message, code = null, detail = null) { super(message); this.code = code; this.detail = detail; }
+}
+
+// a collect the game refuses as "nothing finished" right after get_altering_works said finished (seen 2026-11-27 13
+// times from the dashboard, 2026-12-01 in a run): look again and retry after these many polls (5 s: 10 s … 2 min,
+// about 5 minutes in all), then end
+const COLLECT_NOT_READY = new Set(['no_completed_work', 'no_completed_work_at_facility', 'not_completed_yet']);
+const COLLECT_WAITS = [2, 4, 6, 12, 12, 24];
 
 // a threading.Event
 class Flag {
@@ -73,6 +85,7 @@ class Runner {
     this.attempts = 0;
     this.billableAttempts = 0;
     this.craftLimits = {};
+    this.collectTries = new Map();  // item -> collects refused as not ready in a row (collectNotReady)
     this.atColhen = false;
     this.lastProgress = null;
     this.lastStock = new Counter();
@@ -151,7 +164,7 @@ class Runner {
   async action(command, body = null, paid = false, dispatched = null) {
     await this.validateCharacter();
     if (paid) {
-      if ((this.billableAttempts + 1) * COST > this.budget || await this.wings() < COST) throw new End('정령의 날개 한도 또는 잔액에 도달했습니다.');
+      if ((this.billableAttempts + 1) * COST > this.budget || await this.wings() < COST) throw new End('정령의 날개 한도 또는 잔액에 도달했습니다.', 'limit');
       await this.validateCharacter();
     }
     const finished = new Flag();
@@ -230,7 +243,8 @@ class Runner {
       }
       await this.pause(kind, kind === 'loading' || (kind !== 'continuous_run_limit' && dialogue(await this.activity())));
     } else if (error || ['stopped_by_user', 'stopped'].includes(result.result)) {
-      throw new End(`${action.name} · ${result.message || error || '게임에서 중지됨'}`);
+      const { text, detail } = words.refusal(result);
+      throw new End(`${action.name} · ${text}`, null, detail);
     } else if (action.kind === 'alter' && result.result !== 'started') {
       throw new End(`${action.name} 가공 등록 결과를 확인할 수 없습니다.`);
     } else if (action.kind === 'gather' && !result.gained) {
@@ -313,6 +327,22 @@ class Runner {
     }
   }
 
+  // a collect refused as not ready (free): wait, then the loop reads the works again; -> true to go on.
+  // Ends after COLLECT_WAITS; a collect that goes through starts the count over.
+  async collectNotReady(result, action) {
+    if (!COLLECT_NOT_READY.has(result.error)) {
+      if (!result.error) this.collectTries.delete(action.name);
+      return false;
+    }
+    const tries = (this.collectTries.get(action.name) ?? 0) + 1;
+    const detail = words.refusal(result).detail;
+    if (tries > COLLECT_WAITS.length) throw new End(`${action.name} · 수령이 계속 거절됩니다. 게임에서 가공 시설을 확인해 주세요.`, null, detail);
+    this.collectTries.set(action.name, tries);
+    this.emit('running', `${action.name} · 수령할 완료 가공이 없음 — 다시 확인 중`, { detail });
+    await this.stop.wait(COLLECT_WAITS[tries - 1] * this.poll);
+    return true;
+  }
+
   async run() {
     try {
       return await this.loop();
@@ -328,7 +358,7 @@ class Runner {
       if (dialogue(await this.activity())) { await this.pause('dialogue', true); continue; }
       const snapshot = await this.snapshot();
       const action = await this.choose(filling, snapshot);
-      if (action.kind === 'done') return '비축 목표를 달성했습니다.';
+      if (action.kind === 'done') return DONE;
       if (action.kind === 'stalled') {
         if (action.name === TANNIN) return `타닌 가루가 ${action.count}개 부족합니다. 나뭇가지를 직접 분해한 뒤 다시 시작해 주세요.`;
         if (action.name) return `${action.name} 부산물을 얻을 수 있는 채집 대상을 시나리오에서 찾지 못했습니다.`;
@@ -357,6 +387,7 @@ class Runner {
         const command = action.kind === 'alter' ? 'execute_altering' : 'complete_altering_work';
         const result = await this.action(command, { displayName: action.name }, action.kind === 'alter');
         if (this.stop.isSet()) break;
+        if (action.kind === 'collect' && await this.collectNotReady(result, action)) continue;
         await this.inspect(result, action);
         const product = this.plan.names[action.name];
         if (filling !== true && product) filling = this.plan.recipes[product].facility;
@@ -367,7 +398,8 @@ class Runner {
 }
 
 // a whole run: { goals, budget } -> emits progress / running / work / blocked / manual / stop-warning, then returns
-// { text, spent, attempts } (spent = the wings actually gone, measured - null if it could not be read)
+// { text, spent, attempts, outcome } (spent = the wings actually gone, measured - null if it could not be read;
+// outcome = 'done' goals reached | 'stopped' the user's stop | 'limit' wing limit/balance | 'problem' anything else)
 async function runScenario({ api, request, recipes, stop, resume, emit, poll, onRunner = () => {} }) {
   const goals = request.goals.filter((g) => g.enabled !== false);
   if (!goals.length) throw new End('실행할 목표를 선택해 주세요.');
@@ -375,12 +407,16 @@ async function runScenario({ api, request, recipes, stop, resume, emit, poll, on
   const plan = await makePlan(api, goals, recipes);
   const runner = await Runner.start(api, plan, budget, stop, resume, emit, { poll });
   onRunner(runner);
-  let text;
+  let text, outcome, detail = null;
   try {
     text = await runner.run();
+    outcome = stop.isSet() ? 'stopped' : text === DONE ? 'done' : 'problem';
   } catch (error) {
     if (!(error instanceof End || error instanceof api.MMError || error instanceof api.GameError)) throw error;
-    text = stop.isSet() ? '시나리오를 중지했습니다.' : error.message;
+    const said = error instanceof End ? { text: error.message, detail: error.detail } : words.failure(error);
+    text = stop.isSet() ? '시나리오를 중지했습니다.' : said.text;
+    detail = said.detail;
+    outcome = stop.isSet() ? 'stopped' : error.code === 'limit' ? 'limit' : 'problem';
   }
   await runner.cancelChain;
   let spent = null;
@@ -390,7 +426,7 @@ async function runScenario({ api, request, recipes, stop, resume, emit, poll, on
   } catch (error) {
     if (!(error instanceof End || error instanceof api.MMError || error instanceof api.GameError)) throw error;
   }
-  return { runner, text, spent, attempts: runner.attempts };
+  return { runner, text, spent, attempts: runner.attempts, outcome, detail };
 }
 
 module.exports = { Runner, End, Flag, makePlan, validateBudget, runScenario, dialogue, COST, MAX_BUDGET };
