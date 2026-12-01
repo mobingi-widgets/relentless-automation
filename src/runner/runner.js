@@ -47,6 +47,7 @@ function retryText(code, name) {
   if (code === 'timeout') return `${at}게임 응답 시간 초과 · 다시 시도합니다.`;
   // user 12-01: "지금 상태에서는 할 수 없음" (a popup open, …) pauses too
   if (code === 'invalid_state' || code === 'not_available') return `${at}지금 상태에서는 할 수 없습니다 · 게임 화면을 확인해 주세요. 풀리면 다시 진행합니다.`;
+  if (code === 'queue_full') return `${at}가공 대기열이 가득 찼습니다. 자리가 나면 다시 진행합니다.`;
   return `${at}수령할 완료 가공 없음 · 다시 시도합니다.`;
 }
 // the bag (user 12-01): from HEAVY % nothing is gathered (a gather running stops) - crafts, alters and collects go on;
@@ -69,7 +70,9 @@ function heavyEnd(detail = null) {
   return end;
 }
 
-const retryable = (code, kind) => words.TRANSIENT.has(code) || (kind === 'collect' && COLLECT_NOT_READY.has(code));
+// an alter refused queue_full (user 12-01): pauses as the others - the next turn may serve another facility first
+const retryable = (code, kind) => words.TRANSIENT.has(code) || (kind === 'collect' && COLLECT_NOT_READY.has(code)) ||
+  (kind === 'alter' && code === 'queue_full');
 
 // a threading.Event
 class Flag {

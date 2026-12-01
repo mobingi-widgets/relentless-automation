@@ -463,6 +463,22 @@ test('"not now" (invalid_state / not_available) pauses and goes on when it clear
   }
 });
 
+test('an alter refused queue_full pauses and goes on when there is room (user 12-01)', async () => {
+  const api = new PaidLoading(2, 5);
+  const call = api.call.bind(api);
+  api.call = async (command, body, o) => {
+    const result = await call(command, body, o);
+    return result?.error === 'loading' ? { error: 'queue_full', message: 'The facility queue is full.' } : result;
+  };
+  const events = [];
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 15,
+    { emit: (state, text, data = {}) => events.push({ state, text, ...data }), poll: 1 });
+  assert.equal(await runner.run(), '비축 목표를 달성했습니다.');
+  const retries = events.filter((e) => e.kind === 'retry');
+  assert.deepEqual(retries.map((e) => [e.text, e.taken]), Array(2).fill(['강철괴 · 가공 대기열이 가득 찼습니다. 자리가 나면 다시 진행합니다.', 5]));
+  assert.ok(retries.every((e) => e.detail.startsWith('queue_full: ')));
+});
+
 test('a paid refusal that took wings counts toward the limit: the limit still ends the run', async () => {
   const api = new PaidLoading(Infinity, 5);
   const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 15, { poll: 1 });
