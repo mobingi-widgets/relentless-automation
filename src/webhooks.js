@@ -116,8 +116,8 @@ add.onclick = () => {
   if (open) addMenu.querySelector('button')?.focus();
 };
 document.addEventListener('click', (event) => { if (!event.target.closest('#add-wrap')) closeAddMenu(); });
-name.oninput = () => { current().name = name.value; renderList(); };
-url.oninput = () => { current().url = url.value.trim(); testStatus.textContent = ''; };
+name.oninput = () => { current().name = name.value; status.textContent = ''; renderList(); };
+url.oninput = () => { current().url = url.value.trim(); testStatus.textContent = ''; status.textContent = ''; };
 reveal.onclick = () => showUrl(url.type === 'password');
 test.onclick = () => {
   const hook = current();

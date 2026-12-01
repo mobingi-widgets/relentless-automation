@@ -13,6 +13,10 @@ const DISCORD = /^https:\/\/discord\.com\/api\/webhooks\/\d{5,30}\/[\w-]{20,120}
 const COLORS = { done: 0x2ecc71, halt: 0xe74c3c, pause: 0xf1c40f, test: 0x5aa9d7 };
 
 const validUrl = (type, url) => type === 'discord' && typeof url === 'string' && DISCORD.test(url);
+// what people paste: the old discordapp.com and the ptb. / canary. clients' addresses are the same webhook - kept (and
+// sent) as discord.com, the one place this app posts to
+const OTHER_HOSTS = /^https:\/\/(?:discordapp\.com|ptb\.discord\.com|canary\.discord\.com)\/api\/webhooks\//;
+const normalize = (url) => (typeof url === 'string' ? url.trim().replace(OTHER_HOSTS, 'https://discord.com/api/webhooks/') : '');
 const label = (hook) => hook.name || TYPES[hook.type]?.label || '웹훅';
 
 // -> { hooks: [{ id, type, name, url, on }] }; throws an Error whose message is for the dialog (never the address)
@@ -25,8 +29,8 @@ function validate(input) {
     if (!TYPES[hook.type]) throw new Error('지원하지 않는 웹훅 유형입니다.');
     const name = typeof hook.name === 'string' ? hook.name.trim() : '';
     if (name.length > MAX_NAME) throw new Error(`이름은 ${MAX_NAME}자까지입니다.`);
-    const url = typeof hook.url === 'string' ? hook.url.trim() : '';
-    if (!validUrl(hook.type, url)) throw new Error(`${name || TYPES[hook.type].label}: 디스코드 웹훅 주소(https://discord.com/api/webhooks/…)를 확인해 주세요.`);
+    const url = normalize(hook.url);
+    if (!validUrl(hook.type, url)) throw new Error(`${name ? `${name}: ` : ''}디스코드 웹훅 주소(https://discord.com/api/webhooks/…)를 확인해 주세요.`);
     return { id: hook.id, type: hook.type, name, url, on: hook.on !== false };
   });
   return { hooks };
@@ -96,4 +100,4 @@ async function sendAll(hooks, event, { app, fetch, fail = () => {} }) {
   return results.some(Boolean);
 }
 
-module.exports = { TYPES, MAX_HOOKS, validate, validUrl, load, save, message, post, sendAll, label };
+module.exports = { TYPES, MAX_HOOKS, validate, validUrl, normalize, load, save, message, post, sendAll, label };

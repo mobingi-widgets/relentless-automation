@@ -391,7 +391,9 @@ async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip
   await until(() => hookPage("document.querySelector('#status').textContent.includes('디스코드 웹훅 주소')"), 'a wrong address is refused');
   assert.equal(await hookPage("document.querySelector('#status').textContent.includes('example.com')"), false);
   const hookUrl = `https://discord.com/api/webhooks/123456789012345678/${'a'.repeat(68)}`;
-  await typeIn('#url', hookUrl);
+  assert.equal(await hookPage("document.querySelector('#status').textContent"), '디스코드 웹훅 주소(https://discord.com/api/webhooks/…)를 확인해 주세요.');
+  await typeIn('#url', hookUrl.replace('discord.com', 'discordapp.com'));     // the old form, kept as discord.com
+  assert.equal(await hookPage("document.querySelector('#status').textContent"), '', 'typing clears the refusal');
   await typeIn('#name', '길드 알림');
   await hookPage("document.querySelector('#reveal').click()");
   assert.equal(await hookPage("document.querySelector('#url').type"), 'text');

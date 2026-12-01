@@ -14,7 +14,13 @@ const hook = (o = {}) => ({ id: 'h1', type: 'discord', name: '내 채널', url: 
 
 test('validate: Discord addresses only, names trimmed, ids unique, no address in the error text', () => {
   assert.deepEqual(webhook.validate({ hooks: [hook({ name: '  알림  ', url: ` ${URL} ` })] }).hooks[0], hook({ name: '알림' }));
+  for (const host of ['discordapp.com', 'ptb.discord.com', 'canary.discord.com']) {
+    const pasted = URL.replace('discord.com', host);
+    assert.equal(webhook.validate({ hooks: [hook({ url: ` ${pasted}` })] }).hooks[0].url, URL, host);
+  }
   for (const url of ['http://discord.com/api/webhooks/123456789/abcdefghijklmnopqrstu', 'https://discordapp.com/api/webhooks/1/x',
+    'https://evil.discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz',
+    'https://discordapp.com.evil.io/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz',
     'https://example.com/api/webhooks/123456789012/abcdefghijklmnopqrstuvwxyz', `${URL}?wait=true`, `${URL}/github`, '']) {
     assert.throws(() => webhook.validate({ hooks: [hook({ url })] }), (e) => /디스코드 웹훅 주소/.test(e.message) && !e.message.includes(url || '\0'));
   }

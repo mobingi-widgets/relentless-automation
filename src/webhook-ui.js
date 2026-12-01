@@ -61,7 +61,7 @@ function create({ gameRect, webPreferences, scale, read, save, test }) {
     }
     if (action === 'test') {
       const id = typeof input?.id === 'string' ? input.id : null;
-      const hook = { type: input?.type, name: typeof input?.name === 'string' ? input.name.trim() : '', url: typeof input?.url === 'string' ? input.url.trim() : '' };
+      const hook = { type: input?.type, name: typeof input?.name === 'string' ? input.name.trim() : '', url: webhook.normalize(input?.url) };
       if (!webhook.validUrl(hook.type, hook.url)) {
         send({ type: 'webhook-test', id, ok: false, text: '디스코드 웹훅 주소(https://discord.com/api/webhooks/…)를 확인해 주세요.' });
         return;
