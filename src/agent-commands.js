@@ -219,7 +219,7 @@ function create(deps) {
       handler: async (args) => deps.testHook(hookOf(args.id)) },
 
     { name: 'start', kind: 'paid', budgetArg: 'budget', summary: '선택된(또는 --scenario) 시나리오 시작 — 날개 상한 --budget 필수',
-      args: [{ name: 'budget', type: 'number', required: true, doc: `0~${MAX_BUDGET}, ${STEP} 단위, 기본값 없음` },
+      args: [{ name: 'budget', type: 'number', doc: '필수 — 없으면 no_budget. ' +  `0~${MAX_BUDGET}, ${STEP} 단위, 기본값 없음` },
         { name: 'scenario', type: 'string', doc: '시나리오 id(없으면 선택된 것)' }],
       returns: '{ started: true, scenario, budget, balance }',
       human_only_parts: ['보유 날개의 20%를 넘는 실행(화면의 실행 확인 창에서 사람이)', '게임 팝업 닫기 · 부활 선택'],

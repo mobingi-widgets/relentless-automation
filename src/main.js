@@ -259,7 +259,7 @@ function startAgent() {
     if (!stopping) requestStop();                  // finish the current work
     if (force && stopping !== 'force') requestStop();
   };
-  channel = agentLib.create({ app: ID, name: NAME, version: app.getVersion(), dev: DEV,
+  channel = agentLib.create({ app: ID, name: NAME, version: app.getVersion(), dev: DEV, dir: path.join(app.getPath('appData'), 'mobingi-agent'),
     log: (level, src, msg, detail) => log?.log(level, src, msg, ...(typeof detail === 'string' ? [detail] : [])),
     applog: log, consent: () => (cfg.notice ?? 0) >= consent.noticeVersion(__dirname),
     show: () => setShown(true), hide: () => setShown(false), updates, wings: wingBalance,

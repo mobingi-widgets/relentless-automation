@@ -439,7 +439,8 @@ function create(o) {
     }
   }
 
-  return { start, check, show, afterStart, rollback, hasPrevious, menuItems, menuAct, pageState, demo, selfTest, keepTop, state: () => st, betaWindow: () => betaWin, dev: () => dev };
+  // (model · install: the agent window's update.check / update.apply - shared/agent.js)
+  return { start, check, show, install, model, afterStart, rollback, hasPrevious, menuItems, menuAct, pageState, demo, selfTest, keepTop, state: () => st, betaWindow: () => betaWin, dev: () => dev };
 }
 
 module.exports = { create };
