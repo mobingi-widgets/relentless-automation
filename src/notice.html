@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="notice-version" content="4">
+<meta name="notice-version" content="5">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'sha256-1PKXk10vqcNDlfz2MQiZE/spAWYa3siael28NmywQy0='">
 <title>극악무도한 자동화 — 이용 안내</title>
 <link rel="stylesheet" href="notice.css">
@@ -82,7 +82,7 @@
     </li>
     <li>다시 시도 간격: 거절된 요청이 정령의 날개를 썼으면 5초 · 10초 · 30초 · 1분 · 5분 · 10분 · 15분 · 30분 · 1시간으로 늘린 뒤 1시간마다 다시 시도합니다. 쓰지 않았으면 10초마다 다시 시도합니다. 썼는지는 거절 전후의 잔액으로 확인합니다.</li>
     <li><b>자리를 비워도 시나리오는 스스로 끝나지 않고, 다시 시도하면서 정령의 날개를 계속 쓸 수 있습니다.</b> 다시 시도에 쓴 날개도 실행 전에 정한 한도에 들어가며, 한도에 닿으면 멈춥니다. 오래 자리를 비울 때는 한도를 낮게 정하거나 중지해 두세요.</li>
-    <li>웹훅을 등록했다면 기다리기 시작할 때 "확인 필요"를 한 번 보내고, 풀릴 때까지 10분마다 다시 보냅니다.</li>
+    <li>웹훅을 등록했다면 팝업 · 쓰러짐 · 가방 무게 · "지금 할 수 없음"처럼 사람이 확인해야 하는 경우는 기다리기 시작할 때 "확인 필요"를 한 번 보내고, 풀릴 때까지 10분마다 다시 보냅니다. 게임 로딩 · 수령할 완료 가공 없음 · 응답 시간 초과처럼 저절로 풀리는 경우는 10분이 지나도 풀리지 않을 때부터 보냅니다.</li>
   </ul>
 
   <h2>웹훅 알림</h2>
@@ -112,7 +112,7 @@
   </ul>
 </main>
 <footer>
-  <span class="ver">이용 안내 4판 · 2026-12-02</span>
+  <span class="ver">이용 안내 5판 · 2026-12-02</span>
   <span id="buttons"></span>
 </footer>
 <script src="notice.js"></script>

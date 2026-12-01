@@ -311,6 +311,8 @@ function showLockTip(text) {
 // "다음 시도 3분 뒤 · 4회째" (rounded up; under a minute in seconds)
 // every toast of this app goes away by itself after TOAST_SEC, any level (user 12-02: they piled up; the widget's red
 // shows a pause and the app log keeps the rest). shared/toast.js arm() times an 'action' one out when sec is given.
+// TODO (user 12-02, next version with 개발담당 1): the "알림 n건 — 마지막: …" summary of toasts kept while the game was
+// hidden is made inside shared/toast-ui.js without sec, so it still stays until clicked - give toast-ui a per-app time.
 const TOAST_SEC = 10;
 function notify(m) { return toast?.notify({ ...m, sec: TOAST_SEC }); }
 
