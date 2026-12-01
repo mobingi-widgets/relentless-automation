@@ -7,7 +7,7 @@
 // - the wing limit / balance reached: 중단, once, no repeat.
 // - a refusal the runner keeps trying again (loading, a collect not ready, …): 확인 필요 at once, then every 10 minutes
 //   until a try goes through or the run ends (user 12-01); confirm() does not end it. A heavy bag's pause the same.
-// - the user's own stop: nothing. Loading: nothing. A dialogue pause clears by itself, so it is only sent if it is still
+// - the user's own stop: nothing. A loading screen: as a retry that clears by itself. A dialogue pause clears by itself, so it is only sent if it is still
 //   there after GRACE.
 // A one-time alert that no hook took is tried once more after RETRY; a repeating one just waits for its next turn.
 'use strict';
@@ -30,7 +30,7 @@ function create({ deliver, now = Date.now, every = EVERY, grace = GRACE, retry =
   function tick() {
     const job = pending;
     if (!job || now() < job.at) return;
-    const minutes = job.sent ? Math.round((now() - job.since) / 60000) : 0;
+    const minutes = Math.round((now() - job.since) / 60000);      // 0 for one sent at once; a delayed first says how long
     job.sent += 1;
     job.at = job.repeat ? now() + every : Infinity;
     Promise.resolve(deliver({ ...job.event, minutes })).then((ok) => {
@@ -54,13 +54,16 @@ function create({ deliver, now = Date.now, every = EVERY, grace = GRACE, retry =
       }
       if (info.state === 'manual') { schedule({ kind: 'pause', text: info.text }, { repeat: true }); return; }
       if (info.state === 'blocked') {
-        if (info.kind === 'loading') return;
-        if (info.kind === 'retry' || info.kind === 'weight') {
-          // a refusal the runner tries again / a heavy bag (user 12-01): 확인 필요 at once, then every 10 minutes (its
-          // own clock, not the retries') until the run goes on (resumed) or ends; a new text (the bag's percent) is
-          // kept for the next one
-          if (pending?.event.hold === info.kind) { pending.event.text = info.text; return; }
-          schedule({ kind: 'pause', text: info.text, resume: false, hold: info.kind, retry: info.kind === 'retry' }, { repeat: true });
+        if (info.kind === 'retry' || info.kind === 'weight' || info.kind === 'loading') {
+          // a refusal the runner tries again / a heavy bag / a loading screen (user 12-01, 12-02): 확인 필요, then every
+          // 10 minutes (its own clock, not the retries') until the run goes on (resumed) or ends. One that clears by
+          // itself (quiet) sends its first only once it is still there after 10 minutes; one that needs a person, at
+          // once - and it takes over a quiet one's slower clock. A new text (the bag's percent) is kept for the next.
+          const hold = info.kind === 'loading' ? 'retry' : info.kind;
+          const quiet = !!info.quiet || info.kind === 'loading';
+          if (pending?.event.hold === hold && (quiet || !pending.event.quiet)) { pending.event.text = info.text; return; }
+          schedule({ kind: 'pause', text: info.text, resume: false, hold, retry: hold === 'retry', ...(quiet && { quiet: true }) },
+            { repeat: true, delay: quiet ? every : 0 });
           return;
         }
         schedule({ kind: 'pause', text: info.text, resume: !!info.manual }, { repeat: true, delay: info.manual ? 0 : grace });

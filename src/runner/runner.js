@@ -38,6 +38,10 @@ const COLLECT_NOT_READY = new Set(['no_completed_work', 'no_completed_work_at_fa
 const SECOND = 1000;
 const RETRY_CHARGED = [5, 10, 30, 60, 300, 600, 900, 1800, 3600].map((s) => s * SECOND);
 const RETRY_FREE = 10 * SECOND;
+// retries that clear by themselves - a decision of the app, not a failure (user 12-02): the red pause stays, but no
+// toast, the app log at info, and the webhook only once 10 minutes pass unresolved (status { quiet: true }). The rest
+// (a popup, 부활, "지금 할 수 없음") need a person: toast, warn, webhook at once.
+const SELF_CLEARING = new Set(['loading', 'timeout', ...COLLECT_NOT_READY]);
 const READS = '';                 // the retry key of a free read's refusal (an action's is its item name)
 
 // what the widget shows while retrying (name = the item, '' for a free read)
@@ -322,7 +326,8 @@ class Runner {
     this.atColhen = false;
     this.resume.clear();
     const text = kind === 'loading' ? '게임 로딩을 기다립니다.' : '게임 화면의 팝업을 닫아 주세요.';
-    this.emit('blocked', text, { kind, manual: !observable });
+    // a loading screen clears by itself (quiet: no toast, info, webhook only after 10 minutes - user 12-02)
+    this.emit('blocked', text, { kind, manual: !observable, ...(kind === 'loading' && { quiet: true }) });
     while (!await this.stop.wait(this.poll)) {
       if (!await this.validateCharacter(true) || await this.loading()) continue;
       if (dialogue(await this.activity())) continue;
@@ -502,7 +507,7 @@ class Runner {
       return;
     }
     this.emit('blocked', retryText(code, key, retry.kind), { kind: 'retry', manual: popup, retry: state.tries,
-      next: Date.now() + wait, ...(taken && { taken }), ...(detail && { detail }) });
+      next: Date.now() + wait, ...(SELF_CLEARING.has(code) && { quiet: true }), ...(taken && { taken }), ...(detail && { detail }) });
     await Promise.race([this.stop.wait(wait), ...(popup ? [this.resume.wait(wait)] : [])]);
   }
 

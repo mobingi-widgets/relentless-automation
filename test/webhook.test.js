@@ -166,6 +166,27 @@ test('a retry: 확인 필요 at once and every 10 minutes (its own clock), not a
   assert.equal(body.description, '10분째 다시 시도하고 있습니다.\n게임 로딩 · 다시 시도합니다.\n앱이 계속 다시 시도하고 있습니다.');
 });
 
+test('a retry that clears by itself (quiet): nothing for 10 minutes, then 확인 필요 every 10; one needing a person takes over at once', () => {
+  const r = rig();
+  r.alerts.start('강철');
+  const quiet = (text) => r.alerts.status({ state: 'blocked', kind: 'retry', manual: false, quiet: true, text });
+  quiet('게임 로딩 · 다시 시도합니다.');
+  r.at(9 * 60000);
+  r.alerts.status({ state: 'running', text: '시나리오를 다시 진행합니다.', resumed: true });
+  r.at(30 * 60000);
+  assert.equal(r.sent.length, 0);                       // cleared within 10 minutes: nothing
+  quiet('강철괴 · 수령할 완료 가공 없음 · 다시 시도합니다.');
+  r.at(40 * 60000);
+  r.at(50 * 60000);
+  assert.deepEqual(r.sent.map((e) => [e.kind, e.minutes, e.quiet]), [['pause', 10, true], ['pause', 20, true]]);
+  r.alerts.status({ state: 'blocked', kind: 'retry', manual: true, text: '강철괴 · AI 연속 실행 확인 창 · 닫으면 다시 진행합니다.' });
+  assert.deepEqual(r.sent.at(-1).text, '강철괴 · AI 연속 실행 확인 창 · 닫으면 다시 진행합니다.');
+  assert.equal(r.sent.length, 3);
+  r.alerts.status({ state: 'blocked', kind: 'loading', manual: false, quiet: true, text: '게임 로딩을 기다립니다.' });
+  r.at(55 * 60000);
+  assert.equal(r.sent.length, 3);                       // a quiet one does not delay the person-needed clock
+});
+
 test('a heavy bag: 확인 필요 at once and every 10 minutes with the latest percent; ends when the run goes on', () => {
   const r = rig();
   r.alerts.start('강철');

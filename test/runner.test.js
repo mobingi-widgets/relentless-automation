@@ -409,6 +409,7 @@ test('loading on a free read pauses (no wings, no paid call meanwhile) and goes 
   assert.equal(await runner.run(), '비축 목표를 달성했습니다.');
   const retries = events.filter((e) => e.kind === 'retry');
   assert.deepEqual(retries.map((e) => [e.text, e.retry]), [['게임 로딩 · 다시 시도합니다.', 1], ['게임 로딩 · 다시 시도합니다.', 2], ['게임 로딩 · 다시 시도합니다.', 3]]);
+  assert.ok(retries.every((e) => e.quiet === true));          // clears by itself: no toast, info, webhook after 10 min (12-02)
   assert.equal(api.paid, 1);
   assert.equal(api.commands[0], 'execute_altering');
 });
@@ -721,6 +722,7 @@ test('the AI 연속 실행 확인 창: tried again every retryFree (no wings tak
   const retries = events.filter((e) => e.kind === 'retry');
   assert.deepEqual(retries.map((e) => [e.text, e.manual, e.taken]),
     Array(3).fill(['강철괴 · AI 연속 실행 확인 창 · 닫으면 다시 진행합니다.', true, undefined]));
+  assert.ok(retries.every((e) => !e.quiet));                  // needs a person: toast, warn, webhook at once
   assert.ok(retries.every((e) => e.detail.startsWith('kind continuous_run_limit · blocked: ')));
   assert.ok(events.some((e) => e.state === 'running' && e.resumed));
 });

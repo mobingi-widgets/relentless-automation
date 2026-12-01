@@ -171,7 +171,7 @@ function toggleActivity() {
   if (runner.busy()) return;
   if (pageTest) startPreview();
   else if (scenarioModel.activeGoals(selectedScenario()).length) editor.openRun(selectedScenario());
-  else toast?.notify({ text: '시나리오 설정에서 실행할 목표를 선택해 주세요.', level: 'action' });
+  else notify({ text: '시나리오 설정에서 실행할 목표를 선택해 주세요.', level: 'action' });
 }
 
 function startPreview() {
@@ -192,23 +192,24 @@ function onScenarioStatus(info) {
   if (info.state === 'work') return;
   // the tooltip's extra line ("가방 무게 91% · 채집 쉼") - not logged
   if (info.state === 'note') { workNote = typeof info.text === 'string' ? info.text : ''; return; }
-  const severity = ['blocked', 'manual', 'stop-warning'].includes(info.state) ? 'warn' : 'info';
+  // a retry that clears by itself (info.quiet, runner.js SELF_CLEARING) is the app's own decision: info, no toast (user 12-02)
+  const severity = ['blocked', 'manual', 'stop-warning'].includes(info.state) && !info.quiet ? 'warn' : 'info';
   const spent = Number.isInteger(info.spent) ? ` · 정령의 날개 ${info.spent}개 사용` : '';
   // detail: the game's own words (English) - the app log's detail only, never a toast (runner/words.js)
   const entry = log?.log(severity, NAME, `${info.text}${spent}`, ...(typeof info.detail === 'string' ? [info.detail] : []));
   if (info.state === 'stop-warning') {
     stopWarning = info.text;
-    toast?.notify({ text: info.text, level: 'action', log: entry?.id });
+    notify({ text: info.text, level: 'action', log: entry?.id });
     return;
   }
   if (info.state === 'manual') {
-    toast?.notify({ text: info.text, level: 'action', log: entry?.id });
+    notify({ text: info.text, level: 'action', log: entry?.id });
     return;
   }
   if (info.state === 'ended') {
     setActive(false);
     if (quitting) app.quit();
-    else toast?.notify({ text: `${info.text}${spent}`, level: 'info', log: entry?.id });
+    else notify({ text: `${info.text}${spent}`, level: 'info', log: entry?.id });
     return;
   }
   blocked = info.state === 'blocked';
@@ -218,7 +219,7 @@ function onScenarioStatus(info) {
   // a heavy bag's pause (runner.js weightPause): its text in the tooltip, kept up to date without a new toast (again)
   pauseNote = blocked && (info.kind === 'weight' || (info.kind === 'retry' && info.manual)) ? info.text : '';     // + a popup's kind (user 12-02)
   publishActivity();
-  if (blocked && !(info.kind === 'retry' && info.retry > 1) && !info.again) toast?.notify({ text: info.text, level: 'action', log: entry?.id });
+  if (blocked && !info.quiet && !(info.kind === 'retry' && info.retry > 1) && !info.again) notify({ text: info.text, level: 'action', log: entry?.id });
 }
 
 function saveScenarios(next) {
@@ -308,6 +309,11 @@ function showLockTip(text) {
 }
 
 // "다음 시도 3분 뒤 · 4회째" (rounded up; under a minute in seconds)
+// every toast of this app goes away by itself after TOAST_SEC, any level (user 12-02: they piled up; the widget's red
+// shows a pause and the app log keeps the rest). shared/toast.js arm() times an 'action' one out when sec is given.
+const TOAST_SEC = 10;
+function notify(m) { return toast?.notify({ ...m, sec: TOAST_SEC }); }
+
 function retryTip(now = Date.now()) {
   if (!retrying) return '';
   const left = Math.max(0, retrying.next - now);
@@ -483,7 +489,7 @@ async function start() {
     stageRoot: () => path.join(process.resourcesPath, '.update'), previousDir: () => path.join(process.resourcesPath, '.update', 'previous'),
     installOpts: () => ({ appDir: path.join(process.resourcesPath, 'app'), keep: [], launch: process.execPath,
       launchCwd: path.dirname(process.execPath) }), near: gameRect, quit: () => app.quit(),
-    page: (data) => { if (data.type === 'update-toast') toast?.notify({ text: data.text, level: data.level }); } });
+    page: (data) => { if (data.type === 'update-toast') notify({ text: data.text, level: data.level }); } });
 
   const version = consent.noticeVersion(__dirname);
   if ((cfg.notice ?? 0) < version) {
@@ -497,7 +503,7 @@ async function start() {
   logUi = applogUi.create({ log, title: NAME, zoom: scale, near: gameRect });
   autostart = autostartLib.create({ name: `mobingi-${ID}`, installed: () => !DEV, exe: () => process.execPath,
     want: () => cfg.autostart === true, save: (on) => saveCfg({ autostart: on }),
-    onFail: (_kind, text) => toast?.notify({ text, level: 'warn' }),
+    onFail: (_kind, text) => notify({ text, level: 'warn' }),
     login: { get: (options) => DEV ? {} : app.getLoginItemSettings(options),
       set: (options) => { if (!DEV) app.setLoginItemSettings(options); } } });
   const keys = dragkeys.create({ send: (on) => trackerSend(on ? 'keys on' : 'keys off') });
