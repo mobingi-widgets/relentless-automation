@@ -65,6 +65,17 @@
 - 사람이 필요한 일시 중지(팝업 · 쓰러짐 · 가방 무게 · 지금 할 수 없음)는 "확인 필요"를 바로, 그 뒤 10분마다 보냅니다. 저절로 풀리는 다시 시도(로딩 · 수령할 완료 가공 없음 · 응답 시간 초과)는 10분이 지나도 풀리지 않을 때부터 보냅니다. 다시 진행되거나 멈추면 그칩니다.
 - 보내는 내용: 시나리오 이름 · 결과 · 진행률 · 쓴 날개 개수.
 
+## AI 에이전트 창구
+
+- 이 PC 안(`127.0.0.1`)에서만 열리는 창구로, AI 에이전트가 명령줄 도구 `mobingi-agent`로 이 앱을 읽고 조작합니다. 늘 켜져 있습니다.
+- 앱을 켤 때마다 새 토큰을 만듭니다. 주소와 토큰은 `%APPDATA%\mobingi-agent\`에 두고 앱을 끄면 지웁니다.
+- 에이전트가 한 일은 앱 로그에 남습니다(비밀 값은 가림). 이용 안내 동의는 사람만 합니다.
+- 도구 위치: 설치 폴더 `resources\app\src\shared\mobingi-agent.cmd` — `mobingi-agent.cmd capabilities`로 할 수 있는 일을 봅니다.
+- 읽기: `status` · `scenarios` · `progress` · `wings` · `webhooks` · `recipes` · `limits`.
+- 조작: `stop` · `resume` · `scenario.select` / `save` / `delete` · `webhook.add` / `edit` / `delete` / `test`. 삭제는 `--yes`.
+- 시작: `start --budget N` — 예산은 필수이고 그때 가진 정령의 날개의 20% 이하여야 합니다(넘으면 시작하지 않고 날개도 쓰지 않음). 게임 안 확인 창과 부활 선택은 사람만 합니다.
+- 웹훅 주소는 쓰기만 됩니다(응답은 설정됨 + 끝 4자).
+
 ## 우클릭 메뉴
 
 <img src="docs/img/menu.png" width="256" alt="우클릭 메뉴">
