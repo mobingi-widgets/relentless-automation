@@ -359,6 +359,9 @@ function serve({ program, version, dev, dir, self, broker, log }) {
       send(200, { contract: CONTRACT, ...r });
     });
   });
+  // an install or an update answers when it is done (minutes): no request timeout - the CLI waits up to 15 min
+  srv.requestTimeout = 0;
+  srv.timeout = 0;
   srv.listen(0, '127.0.0.1', () => {
     port = srv.address().port;
     try {

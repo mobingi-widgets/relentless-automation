@@ -69,20 +69,27 @@ function Send-Request($ep, $body) {
   $body['contract'] = $CONTRACT
   if ($by) { $body['by'] = $by }
   $text = ($body | ConvertTo-Json -Depth 6 -Compress)
-  $wc = New-Object System.Net.WebClient
-  $wc.Encoding = $utf8
-  $wc.Headers['Content-Type'] = 'application/json; charset=utf-8'
-  $wc.Headers['Authorization'] = 'Bearer ' + $ep.token
-  $wc.Headers['X-Mobingi-Agent'] = '1'
+  # (HttpWebRequest, not WebClient: an install or update can take minutes - WebClient gives up after 100 s)
+  $req = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:$($ep.port)/v1")
+  $req.Method = 'POST'
+  $req.ContentType = 'application/json; charset=utf-8'
+  $req.Headers.Add('Authorization', 'Bearer ' + $ep.token)
+  $req.Headers.Add('X-Mobingi-Agent', '1')
+  $req.Timeout = 900000
+  $req.ReadWriteTimeout = 900000
+  $req.Proxy = $null
+  $bytes = $utf8.GetBytes($text)
+  $req.ContentLength = $bytes.Length
   try {
-    $raw = $wc.UploadString("http://127.0.0.1:$($ep.port)/v1", 'POST', $text)
+    $st = $req.GetRequestStream(); $st.Write($bytes, 0, $bytes.Length); $st.Close()
+    $resp = $req.GetResponse()
   } catch [System.Net.WebException] {
     $resp = $_.Exception.Response
-    if ($resp) {
-      $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), $utf8)
-      $raw = $sr.ReadToEnd()
-    } else { return $null }
+    if (-not $resp) { return $null }
   }
+  $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), $utf8)
+  $raw = $sr.ReadToEnd()
+  $resp.Close()
   return @{ raw = $raw; obj = ($raw | ConvertFrom-Json) }
 }
 
