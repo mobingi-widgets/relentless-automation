@@ -41,8 +41,13 @@ const RETRY_FREE = 10 * SECOND;
 const READS = '';                 // the retry key of a free read's refusal (an action's is its item name)
 
 // what the widget shows while retrying (name = the item, '' for a free read)
-function retryText(code, name) {
+// the in-game popups a paid call can be blocked by (kind), as the user knows them
+const POPUPS = { continuous_run_limit: 'AI 연속 실행 확인 창', dead: '캐릭터 쓰러짐' };
+
+function retryText(code, name, kind = null) {
   const at = name ? `${name} · ` : '';
+  // user 12-02: a popup the user closes - the app never closes it, it only notices
+  if (code === 'blocked') return `${at}${POPUPS[kind] ?? '게임 팝업'} · ${kind === 'dead' ? '부활하면' : '닫으면'} 다시 진행합니다.`;
   if (code === 'loading') return `${at}게임 로딩 · 다시 시도합니다.`;
   if (code === 'timeout') return `${at}게임 응답 시간 초과 · 다시 시도합니다.`;
   // user 12-01: "지금 상태에서는 할 수 없음" (a popup open, …) pauses too
@@ -101,6 +106,12 @@ function validateBudget(budget) {
   if (!Number.isInteger(budget) || budget < 0 || budget > MAX_BUDGET || budget % COST) throw new End('정령의 날개 한도를 확인할 수 없습니다.');
   return budget;
 }
+
+// down: dead or picking a revive option (IsReviving alone blocks paid calls too - memory 2026-11-01)
+const downed = (activity) => {
+  const flags = (activity && activity.combatState) || activity || {};
+  return !!(flags.IsDead || flags.IsReviving);
+};
 
 const dialogue = (activity) => {
   const flags = (activity && activity.dialogue) || activity || {};
@@ -328,7 +339,15 @@ class Runner {
         const facility = this.plan.recipes[this.plan.names[action.name]].facility;
         if (rows.filter((row) => row.FacilityName === facility).length >= 7) return;
       }
-      await this.pause(kind, kind === 'loading' || (kind !== 'continuous_run_limit' && dialogue(await this.activity())));
+      const observable = kind === 'loading' || (kind !== 'continuous_run_limit' && kind !== 'dead' && dialogue(await this.activity()));
+      // loading / a dialogue: wait until it clears
+      if (observable) { await this.pause(kind, observable); return; }
+      // a popup the connector cannot see closing (AI 연속 실행 확인 창, …) - user 12-02: try again until it is closed
+      // (a paid call is refused at once and takes nothing while it is up: tasks/grind.py 2026-11-21, ~1,000 tries in 3 h,
+      // 0 wings - measured again each time anyway, refusedCost)
+      const end = new End(`${action.name} · ${POPUPS[kind] ?? '게임 팝업'}`, null, [`kind ${kind}`, words.refusal(result).detail].filter(Boolean).join(' · '));
+      end.retry = { code: 'blocked', kind, key: action.name, paid: action.kind !== 'collect' };
+      throw end;
     } else if (error === 'overweight') {
       // a craft over the bag makes everything and then answers overweight, wings taken (CLAUDE.md, 2026-11-29): not a
       // refusal - the stock is counted again from the game; the run pauses as at FULL
@@ -467,9 +486,24 @@ class Runner {
     if (taken) state.charged += 1;
     this.retries.set(key, state);
     const wait = taken ? this.retryCharged[Math.min(state.charged, this.retryCharged.length) - 1] : this.retryFree;
-    this.emit('blocked', retryText(code, key), { kind: 'retry', manual: false, retry: state.tries,
+    // an in-game popup (blocked): ☰ 인게임 팝업 닫고 재개 tries again at once (manual: the menu shows it)
+    const popup = code === 'blocked';
+    this.resume.clear();
+    if (popup && retry.kind === 'dead') {
+      // 부활 (user 12-02): the user picks the revive option; free get_activity reads tell when the character is up, and
+      // only then the loop goes on (planning again from where the revive put the character)
+      this.emit('blocked', retryText(code, key, retry.kind), { kind: 'retry', manual: true, retry: state.tries,
+        ...(taken && { taken }), ...(detail && { detail }) });
+      while (!await this.stop.wait(this.poll)) {
+        if (this.resume.isSet()) return;
+        const activity = await this.api.call('get_activity', null, { allowError: true });
+        if (activity && typeof activity === 'object' && !activity.error && !downed(activity)) return;
+      }
+      return;
+    }
+    this.emit('blocked', retryText(code, key, retry.kind), { kind: 'retry', manual: popup, retry: state.tries,
       next: Date.now() + wait, ...(taken && { taken }), ...(detail && { detail }) });
-    await this.stop.wait(wait);
+    await Promise.race([this.stop.wait(wait), ...(popup ? [this.resume.wait(wait)] : [])]);
   }
 
   // the bag's weight in % into this.weight (free get_inventory); a loading game's zeros or an unreadable answer leave
@@ -594,7 +628,14 @@ class Runner {
 
   // one turn of the loop: -> the ending text, or undefined to go on
   async step(state) {
-    if (dialogue(await this.activity())) { await this.pause('dialogue', true); return undefined; }
+    const activity = await this.activity();
+    if (dialogue(activity)) { await this.pause('dialogue', true); return undefined; }
+    if (downed(activity)) {
+      // down before any paid call (free read): the same wait as a call blocked as dead, nothing sent
+      const end = new End('캐릭터 쓰러짐');
+      end.retry = { code: 'blocked', kind: 'dead', key: READS, paid: false };
+      throw end;
+    }
     const snapshot = await this.snapshot();
     await this.measureWeight();
     this.cleared(READS);

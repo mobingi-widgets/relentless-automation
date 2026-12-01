@@ -57,7 +57,7 @@ let active = false;
 let blocked = false;
 let needsResume = false;
 let retrying = null;              // { next, tries }: a refusal the runner tries again at next (epoch ms)
-let pauseNote = '';               // a heavy bag's pause text, for the tooltip
+let pauseNote = '';               // the pause's own text for the tooltip: a heavy bag, an in-game popup / 부활
 let workNote = '';                // the runner's note while running ("가방 무게 91% · 채집 쉼")
 let stopping = null;
 let stopWarning = '';
@@ -216,7 +216,7 @@ function onScenarioStatus(info) {
   // a refusal the runner tries again (runner.js retry): the tooltip counts down to the next try; a toast on the first only
   retrying = blocked && info.kind === 'retry' && Number.isFinite(info.next) ? { next: info.next, tries: info.retry } : null;
   // a heavy bag's pause (runner.js weightPause): its text in the tooltip, kept up to date without a new toast (again)
-  pauseNote = blocked && info.kind === 'weight' ? info.text : '';
+  pauseNote = blocked && (info.kind === 'weight' || (info.kind === 'retry' && info.manual)) ? info.text : '';     // + a popup's kind (user 12-02)
   publishActivity();
   if (blocked && !(info.kind === 'retry' && info.retry > 1) && !info.again) toast?.notify({ text: info.text, level: 'action', log: entry?.id });
 }
@@ -322,7 +322,7 @@ function sampleWorkTip(point) {
   const canShow = overWidget && win.isVisible() && !dock?.active() && !menu?.isOpen() && !editor?.isOpen() && !webhooks?.isOpen() &&
     !logUi?.window()?.isVisible();
   const status = stopping === 'finish' ? '종료 예정 · 한 번 더 누르면 강제 중단' : stopping === 'force'
-    ? stopWarning || '현재 작업 중단 요청 중' : blocked ? ['작업 일시 중지', retryTip() || pauseNote].filter(Boolean).join(' · ')
+    ? stopWarning || '현재 작업 중단 요청 중' : blocked ? ['작업 일시 중지', pauseNote, retryTip()].filter(Boolean).join(' · ')
       : workNote;
   const path = [workPath.join('\n> '), status].filter(Boolean).join('\n');
   showTip(canShow ? path : null);

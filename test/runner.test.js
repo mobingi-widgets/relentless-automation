@@ -696,3 +696,69 @@ test('a gather running stops (free) when the bag reaches 90 %', async () => {
   await runner.run();
   assert.deepEqual(api.commands, ['execute_gathering', 'stop_action']);
 });
+
+// in-game popups (user 12-02): the user closes them / revives - the app only notices, never closes or picks for them
+class Popup extends FakeConnector {
+  constructor(kind, times) { super(); this.kind = kind; this.times = times; this.down = 0; }
+  async call(command, body, o = {}) {
+    if (command === 'get_activity' && this.down > 0) { this.down -= 1; return { combatState: { IsDead: false, IsReviving: true } }; }
+    if (command === 'execute_altering' && this.times > 0) {
+      this.times -= 1;
+      this.commands.push(command);
+      return { error: 'blocked', kind: this.kind, message: 'A blocking UI is covering the screen.' };
+    }
+    return super.call(command, body, o);
+  }
+}
+
+test('the AI 연속 실행 확인 창: tried again every retryFree (no wings taken) until closed, then goes on', async () => {
+  const api = new Popup('continuous_run_limit', 3);
+  const events = [];
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 5,
+    { emit: (state, text, data = {}) => events.push({ state, text, ...data }), poll: 1, retryFree: 3 });
+  assert.equal(await runner.run(), '비축 목표를 달성했습니다.');
+  assert.equal(api.commands.filter((c) => c === 'execute_altering').length, 4);
+  const retries = events.filter((e) => e.kind === 'retry');
+  assert.deepEqual(retries.map((e) => [e.text, e.manual, e.taken]),
+    Array(3).fill(['강철괴 · AI 연속 실행 확인 창 · 닫으면 다시 진행합니다.', true, undefined]));
+  assert.ok(retries.every((e) => e.detail.startsWith('kind continuous_run_limit · blocked: ')));
+  assert.ok(events.some((e) => e.state === 'running' && e.resumed));
+});
+
+test('☰ 인게임 팝업 닫고 재개 tries again at once', async () => {
+  const api = new Popup('continuous_run_limit', 1);
+  const resume = new Flag();
+  const events = [];
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 5,
+    { emit: (state, text, data = {}) => events.push({ state, text, ...data }), poll: 1, retryFree: 60000, resume });
+  const finished = runner.run();
+  await until(() => events.some((e) => e.kind === 'retry'));
+  resume.set();
+  assert.equal(await finished, '비축 목표를 달성했습니다.');
+});
+
+test('부활: a call blocked as dead waits on free reads until the character is up (no paid call meanwhile)', async () => {
+  const api = new Popup('dead', 1);
+  const events = [];
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 10,
+    { emit: (state, text, data = {}) => {
+      events.push({ state, text, ...data });
+      if (data.kind === 'retry') api.down = 3;
+    }, poll: 1 });
+  assert.equal(await runner.run(), '비축 목표를 달성했습니다.');
+  assert.equal(api.commands.filter((c) => c === 'execute_altering').length, 2);
+  const waits = events.filter((e) => e.kind === 'retry');
+  assert.deepEqual(waits.map((e) => [e.text, e.manual, e.next]), [['강철괴 · 캐릭터 쓰러짐 · 부활하면 다시 진행합니다.', true, undefined]]);
+  assert.equal(api.down, 0);
+});
+
+test('부활: down before a paid call (free read) -> the same wait, nothing sent', async () => {
+  const api = new Popup('dead', 0);
+  api.down = 1;                 // the step's first read: down; then the wait's reads: up
+  const events = [];
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 5,
+    { emit: (state, text, data = {}) => events.push({ state, text, ...data }), poll: 1 });
+  assert.equal(await runner.run(), '비축 목표를 달성했습니다.');
+  assert.equal(events.find((e) => e.kind === 'retry').text, '캐릭터 쓰러짐 · 부활하면 다시 진행합니다.');
+  assert.equal(api.paid, 1);
+});
