@@ -30,6 +30,7 @@ const trayState = require('./shared/tray-state');
 const applog = require('./shared/applog');
 const applogUi = require('./shared/applog-ui');
 const autostartLib = require('./shared/autostart');
+const nogameLib = require('./shared/nogame');
 const { bounds, horizontalDock } = require('./placement');
 
 const ID = 'relentless-automation';
@@ -72,6 +73,7 @@ let runInfo = null;               // the run going on: { scenario, budget, by, s
 let channel = null;               // the AI agent channel (shared/agent.js)
 let lastPause = null;             // the pause going on, for the channel's status: { kind, text, quiet, next, tries }
 let win, scenario, editor, webhooks, alerts, menu, tray, trayUi, tracker, dock, hit, lock, lockTip, updates, autostart, log, logUi, toast;
+let noGame = null;               // no game window -> hidden (shared/nogame.js, 'hide' fixed - user 12-03)
 const runner = scenarioProcess.create(onScenarioStatus, pageTest ? require('../test/smoke').spawnWorker : undefined);
 const file = (name) => path.join(app.getPath('userData'), name);
 const cursor = () => testCursor ?? screen.getCursorScreenPoint();
@@ -304,8 +306,28 @@ function saveScenarios(next) {
   scenario.publish({ type: 'scenario-name', name: scenarioName() });
 }
 
+// no game window -> the widget hides by itself (user 12-03: no setting, shared/nogame.js with 'hide' fixed). Its own
+// state, apart from the user's 위젯 숨기기 (hidden): it hides even while a run goes on (the run, webhooks and the agent
+// channel keep going), and comes back with the game. The tray icon (click: show) is the way to it meanwhile.
+const autoHidden = () => !!noGame?.hidden();
+function applyAutoHide() {
+  if (!win || win.isDestroyed()) return;
+  if (autoHidden()) {
+    dock?.cancel();
+    lockTip?.show(null);
+    win.hide();
+  } else if (!hidden) {
+    place();
+    win.showInactive();
+    keepDialogsOnTop();
+  }
+  hit?.tick();
+  trayUi?.update({ hidden: hidden || autoHidden() });
+}
+
 function setShown(show) {
   if (!win || win.isDestroyed() || (!show && active)) return;
+  if (show && autoHidden()) noGame.reveal();      // asked for by hand: shown until the game next comes or goes
   hidden = !show;
   if (show) {
     place();
@@ -317,7 +339,7 @@ function setShown(show) {
     win.hide();
   }
   hit.tick();
-  trayUi?.update({ hidden });
+  trayUi?.update({ hidden: hidden || autoHidden() });
   if (active) tray?.setToolTip(`${NAME} · 활성\n우클릭: 중지`);
 }
 
@@ -423,7 +445,7 @@ function menuItems() {
     ...(DEV_PREVIEW && active && !runner.busy()
       ? [{ id: 'preview-blocked', type: 'toggle', label: '인게임 팝업 차단 미리보기', on: blocked }] : []),
     { type: 'sep' },
-    { id: 'visibility', type: 'item', label: hidden ? '위젯 보이기' : '위젯 숨기기', disabled: active,
+    { id: 'visibility', type: 'item', label: hidden || autoHidden() ? '위젯 보이기' : '위젯 숨기기', disabled: active && !autoHidden(),
       tip: active ? '활성 중에는 위젯을 표시합니다.' : undefined },
     { id: 'scale', type: 'stepper', label: '배율', value: cfg.scale, unit: '%', ...SCALE, tip: '위젯·메뉴·설정 창 전체 크기' },
     { id: 'lock-auto', type: 'toggle', label: '자동 잠금', on: cfg.lock === true,
@@ -454,7 +476,7 @@ function menuAct(id, option) {
   if (id === 'resume' && needsResume) runner.resume();
   if (id === 'preview' && DEV_PREVIEW && !active && !runner.busy()) startPreview();
   if (id === 'preview-blocked' && DEV_PREVIEW && active && !runner.busy()) { blocked = !blocked; publishActivity(); return true; }
-  if (id === 'visibility') setShown(hidden);
+  if (id === 'visibility') setShown(hidden || autoHidden());
   if (id === 'reset-pos') resetPosition();
   if (id === 'lock-release') return lock.menuAct(id);
   if (id === 'lock-auto') { lock.toggle(); return true; }
@@ -467,8 +489,8 @@ function menuAct(id, option) {
 function createTray(TrayType = Tray) {
   tray = new TrayType(nativeImage.createFromPath(path.join(ASSETS, 'tray.png')));
   trayUi = trayState.create({ tray, dir: ASSETS, name: NAME });
-  trayUi.update({ hidden });
-  tray.on('click', () => setShown(hidden));
+  trayUi.update({ hidden: hidden || autoHidden() });
+  tray.on('click', () => setShown(hidden || autoHidden()));
   tray.on('right-click', () => {
     lockTip?.show(null);
     menu?.close();
@@ -548,8 +570,9 @@ function startTracker(keys, refocus) {
     if (next.type === 'front') { refocus.done(); return; }
     game = next;
     place();
+    noGame?.tick(!!game.found);
   });
-  tracker.on('exit', () => { game = {}; place(); });
+  tracker.on('exit', () => { game = {}; place(); noGame?.tick(false); });
 }
 
 async function start() {
@@ -604,6 +627,10 @@ async function start() {
       scenarioStatus: onScenarioStatus, logEntries: () => log.recent() });
     return;
   }
+  noGame = nogameLib.create({ setting: () => 'hide', quiet: autostartLib.quiet(process.argv), setMode: () => {},
+    onHide: applyAutoHide, onShow: applyAutoHide });
+  if (noGame.hidden()) applyAutoHide();          // a quiet start (login · after an update): hidden before the game is even looked for
+  setInterval(() => noGame.tick(!!game.found), 1000).unref();
   createTray();
   startTracker(keys, refocus);
   startAgent();
@@ -617,7 +644,7 @@ async function start() {
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => setShown(true));
+  app.on('second-instance', (_event, argv) => { if (!autostartLib.quiet(argv)) setShown(true); });
   app.on('window-all-closed', () => {});
   app.whenReady().then(start).catch((error) => { console.error(error.stack); app.exit(1); });
 }
