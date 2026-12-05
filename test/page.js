@@ -37,10 +37,19 @@ function run(name, options, flags = []) {
     env.DEV_MARK = process.env.MOBINGI_DEVMARK_TEXT || 'npm test · relentless-automation (화면 밖)';
   }
   Object.assign(env, options);
-  const result = spawnSync(electron, [root, ...flags], { cwd: root, env, windowsHide: true, timeout: 30000, encoding: 'utf8' });
-  if (result.error) throw new Error(result.stderr || result.error.message, { cause: result.error });
-  assert.equal(result.status, 0, result.stderr);
-  assert.ok(!result.stderr.includes('offscreen: a window reached the screen'), result.stderr);
+  const started = Date.now();
+  const result = spawnSync(electron, [root, ...flags], { cwd: root, env, windowsHide: true, timeout: 60000, encoding: 'utf8' });
+  // a failure says which run, how it ended and what it printed (12-05: one run in 8 failed with nothing to go on)
+  const why = () => [`page run '${name}': status ${result.status} · signal ${result.signal} · ${Date.now() - started} ms` +
+    (result.error ? ` · ${result.error.code || result.error.message}` : ''),
+    `stdout: ${(result.stdout || '').slice(-2000)}`, `stderr: ${(result.stderr || '').slice(-4000)}`].join('\n');
+  if (result.error) throw new Error(why(), { cause: result.error });
+  assert.equal(result.status, 0, why());
+  assert.ok(!result.stderr.includes('offscreen: a window reached the screen'), why());
+  if (fs.existsSync(path.join(folder, 'overlay.json')) || options.NOTICE_AUTO) {
+    // the accepted runs end by writing 'passed': say what was there when it is missing
+    if (!fs.existsSync(path.join(folder, 'passed'))) assert.fail(`${why()}\nfiles: ${fs.readdirSync(folder).join(', ')}`);
+  }
   return folder;
 }
 
