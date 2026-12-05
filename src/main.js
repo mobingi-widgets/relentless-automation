@@ -513,7 +513,7 @@ function createWindow(keys, refocus) {
     resizable: false, focusable: false, skipTaskbar: true, alwaysOnTop: true, title: NAME, icon: ICON,
     webPreferences });
   win.setAlwaysOnTop(true, 'screen-saver');
-  win.setIgnoreMouseEvents(true, { forward: true });
+  win.setIgnoreMouseEvents(true);
   win.on('move', placeScenario);
   win.on('show', placeScenario);
   win.on('hide', placeScenario);
@@ -527,7 +527,7 @@ function createWindow(keys, refocus) {
     toPage: (data) => { send(data); scenario?.setDim(data.dim); } });
   hit = hitpoll.create({ win, zoom: overlayZoom, cursor, hold: () => dock?.active(),
     sample: (point) => { lock.sample(point); sampleWorkTip(point); }, locked: () => lock.locked(), get: () => interactive,
-    set: (on) => { interactive = on; win.setIgnoreMouseEvents(!on, { forward: true }); } });
+    set: (on) => { interactive = on; win.setIgnoreMouseEvents(!on); } });
   dock = dockLib.create({ win, name: app.getName(), title: NAME, gameRect, cursor, keys, refocus,
     appMode: () => !gameRect(), dock: () => cfg.dock, valign: () => cfg.valign,
     onState: ({ on }) => { if (on) interactive = true; else hit.tick(); },
