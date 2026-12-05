@@ -25,8 +25,16 @@ const path = require('path');
 const { spawn, execFileSync } = require('child_process');
 const { blake2b } = require('./blake2b');
 
-// minisign public key (tools/release/keygen.js; key id 623EF23D2110FCB4)
+// minisign public keys (tools/release/keygen.js). PUBLIC_KEY = the key releases are signed with now (key id
+// 623EF23D2110FCB4); PUBLIC_KEYS = every key trusted, picked by the signature's key id (user 2026-12-05): the one in
+// use plus two spares kept offline (8EBB1F3C13678518, 3BA0C6AB9B2D9FE3). A lost or leaked key is replaced by a
+// release signed with a spare that drops it and adds a new spare - the list stays at three (tools/kb/RESTORE.md).
 const PUBLIC_KEY = 'RWS0/BAhPfI+Yl/Y3JwoMs44HRwckwPaOsl8dwK7ceDVCJOz3Dl9NhtE';
+const PUBLIC_KEYS = [
+  PUBLIC_KEY,
+  'RWQYhWcTPB+7jkUiED8kEGNRwHNTqLM0dSgaAv4zkPi7n98M8ihOYXOu',
+  'RWTjny2bq8agOyE3YoaZv24AuPp+AdaPcxi79ty84vpbV8bzCzjDMWqE',
+];
 const ORG = 'mobingi-widgets';
 // (api.github.com: only the release list for 베타 받기 - a pointer to a tag, never trusted beyond it)
 const HOSTS = new Set(['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'api.github.com']);
@@ -94,14 +102,16 @@ function blake2b512(data) {
   try { return crypto.createHash('blake2b512').update(data).digest(); } catch { return blake2b(data, 64); }
 }
 
-function verifyMinisig(data, sigText, expectName) {
+// keys: one public key line or a list (default PUBLIC_KEYS) - the signature's key id picks which one checks it
+function verifyMinisig(data, sigText, expectName, keys = PUBLIC_KEYS) {
   const lines = String(sigText).split(/\r?\n/);
   if (lines.length < 4 || !lines[2].startsWith('trusted comment: ')) throw new Error('서명 파일 형식이 아님');
   const blob = Buffer.from(lines[1].trim(), 'base64');
-  const pub = Buffer.from(PUBLIC_KEY, 'base64');
-  if (blob.length !== 74 || pub.length !== 42 || pub.subarray(0, 2).toString('latin1') !== 'Ed') throw new Error('서명·공개키 길이가 맞지 않음');
+  const pubs = (Array.isArray(keys) ? keys : [keys]).map((k) => Buffer.from(String(k), 'base64'));
+  if (blob.length !== 74 || !pubs.length || pubs.some((p) => p.length !== 42 || p.subarray(0, 2).toString('latin1') !== 'Ed')) throw new Error('서명·공개키 길이가 맞지 않음');
   if (blob.subarray(0, 2).toString('latin1') !== 'ED') throw new Error('지원하지 않는 서명 방식');
-  if (!blob.subarray(2, 10).equals(pub.subarray(2, 10))) throw tampered('다른 키로 서명됨');
+  const pub = pubs.find((p) => blob.subarray(2, 10).equals(p.subarray(2, 10)));
+  if (!pub) throw tampered('믿는 키가 아닌 키로 서명됨');
   const key = crypto.createPublicKey({ key: Buffer.concat([SPKI_ED25519, pub.subarray(10)]), format: 'der', type: 'spki' });
   const sig = blob.subarray(10);
   const digest = blake2b512(data);
@@ -353,4 +363,4 @@ function cleanup(stageRoot, version) {
   }
 }
 
-module.exports = { check, pickBeta, stage, fetchNotice, handOver, markHealthy, cleanup, verifyMinisig, newer, winQuote, PUBLIC_KEY };
+module.exports = { check, pickBeta, stage, fetchNotice, handOver, markHealthy, cleanup, verifyMinisig, newer, winQuote, PUBLIC_KEY, PUBLIC_KEYS };
