@@ -49,7 +49,7 @@ function create(o) {
     webPreferences: { preload: path.join(__dirname, 'toast-preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.setAlwaysOnTop(true, 'screen-saver');
-  win.setIgnoreMouseEvents(true, { forward: true });
+  win.setIgnoreMouseEvents(true);
   win.setOpacity(0);
   win.on('page-title-updated', (e) => e.preventDefault());   // keep the program's own window title
   win.loadFile(path.join(__dirname, 'toast.html'));
@@ -68,7 +68,7 @@ function create(o) {
     set: (on) => {
       hot = on;
       if (!alive()) return;
-      win.setIgnoreMouseEvents(!on, { forward: true });
+      win.setIgnoreMouseEvents(!on);
       if (!on) send('hover-reset');
     },
   });
@@ -118,7 +118,7 @@ function create(o) {
       if (o.under) o.under();
     } else if (win.isVisible()) {
       win.setOpacity(0);
-      win.setIgnoreMouseEvents(true, { forward: true });
+      win.setIgnoreMouseEvents(true);
       hot = false;
       send('hover-reset');
       win.hide();

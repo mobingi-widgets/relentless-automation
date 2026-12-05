@@ -32,7 +32,7 @@ function clickThrough(win, o) {
   let taking = false;
   let held = false;
   const alive = () => win && !win.isDestroyed();
-  if (alive()) win.setIgnoreMouseEvents(true, { forward: true });
+  if (alive()) win.setIgnoreMouseEvents(true);
   // the card in the page (CSS px): the window less its margin - whatever size the window has now
   const cardRect = () => {
     const b = win.getBounds();
@@ -43,7 +43,7 @@ function clickThrough(win, o) {
     win, zoom: o.zoom, every: o.every, cursor: o.cursor,
     hold: () => held,
     get: () => taking,
-    set: (on) => { taking = on; if (alive()) win.setIgnoreMouseEvents(!on, { forward: true }); },
+    set: (on) => { taking = on; if (alive()) win.setIgnoreMouseEvents(!on); },
   });
   // the card's rect follows the window's size
   let sized = '';
