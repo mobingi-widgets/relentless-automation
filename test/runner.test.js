@@ -253,8 +253,13 @@ test('a craft in flight counts what it has made so far in the tooltip', async ()
   const emit = (state, text, data) => { if (data?.path) paths.push(data.path.at(-1)); };
   const runner = await start(api, await makePlan(api, [{ ...KIT, quantity: 6 }], RECIPES), 5, { emit, poll: 10 });
   const run = runner.run();
-  while (!paths.includes(`${KIT_NAME} (5/4개) 제작 중`)) await sleep(5);
-  release.set();
+  try {
+    const deadline = Date.now() + 10000;
+    while (!paths.includes(`${KIT_NAME} (5/4개) 제작 중`) && Date.now() < deadline) await sleep(5);
+    assert.ok(paths.includes(`${KIT_NAME} (5/4개) 제작 중`), paths.join(' / '));
+  } finally {
+    release.set();
+  }
   assert.equal(await run, '비축 목표를 달성했습니다.');
   const counted = paths.filter((p) => p.includes('/4개) 제작 중')).map((p) => Number(p.match(/\((\d+)\//)[1]));
   assert.equal(counted[0], 0);
@@ -467,9 +472,16 @@ test('a collect that stays refused never ends the run by itself; the user stop e
   const stop = new Flag();
   const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 5, { poll: 1, stop });
   const finished = runner.run();
-  await sleep(150);
-  assert.ok(api.commands.filter((c) => c === 'complete_altering_work').length > 10);
-  stop.set();
+  // by count, not by time (12-05: a loaded build machine made fewer than 10 in 150 ms, the assert threw before the
+  // stop and the run held the test file open for 45 min); the stop is always sent
+  const collects = () => api.commands.filter((c) => c === 'complete_altering_work').length;
+  try {
+    const deadline = Date.now() + 10000;
+    while (collects() <= 10 && Date.now() < deadline) await sleep(5);
+    assert.ok(collects() > 10, `collects: ${collects()}`);
+  } finally {
+    stop.set();
+  }
   assert.equal(await finished, '시나리오를 중지했습니다.');
   assert.equal(api.paid, 1);
 });

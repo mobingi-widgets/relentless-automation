@@ -102,6 +102,20 @@ class Flag {
       this.waiters.push(done);
     });
   }
+  // -> true if any of the flags is set within ms; one timer, cleared on the first (a race of two wait()s left the
+  // loser's timer running - a test file then took 60 s to end)
+  static any(flags, ms) {
+    if (flags.some((f) => f.on)) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const done = (v) => {
+        clearTimeout(timer);
+        for (const f of flags) f.waiters = f.waiters.filter((w) => w !== done);
+        resolve(v);
+      };
+      const timer = setTimeout(() => done(false), ms);
+      for (const f of flags) f.waiters.push(done);
+    });
+  }
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -543,7 +557,7 @@ class Runner {
     }
     this.emit('blocked', retryText(code, key, retry.kind), { kind: 'retry', manual: popup, retry: state.tries,
       next: Date.now() + wait, ...(SELF_CLEARING.has(code) && { quiet: true }), ...(taken && { taken }), ...(detail && { detail }) });
-    await Promise.race([this.stop.wait(wait), ...(popup ? [this.resume.wait(wait)] : [])]);
+    await Flag.any(popup ? [this.stop, this.resume] : [this.stop], wait);
   }
 
   // the bag's weight in % into this.weight (free get_inventory); a loading game's zeros or an unreadable answer leave
