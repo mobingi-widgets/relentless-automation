@@ -8,6 +8,10 @@
 // - The exe: MOBINGI_CLI, else where the game puts it (Program Files (x86)\MabinogiMobile on C: - F:), else PATH.
 // - A body: an object as compact JSON; ASCII as it is, anything else as base64:<utf-8> - Windows eats Korean in argv.
 // - Actions block until the game ends them (the game itself answers by 9 minutes); reads get a timeout.
+// - fresh: a read that must not come from a cache - the character check and the wing balance around paid calls. Inside
+//   the mobingi-addon host the add-on's execFile is the host's game broker, which answers reads from a cache of at
+//   least 5 s (docs/game-broker-design.md) and reads anew for mobingiFresh: true. Node ignores the option, so the app
+//   installed on its own runs the same either way.
 'use strict';
 
 const fs = require('node:fs');
@@ -63,13 +67,15 @@ function create(o = {}) {
   const execFileImpl = o.execFileImpl ?? execFile;
   const lastPath = o.lastPath ?? LAST_PATH();
 
-  function invoke(command, body) {
+  function invoke(command, body, fresh) {
     const encoded = encodeBody(body);
     const argv = encoded === null ? [command] : [command, encoded];
     const timeout = READS.includes(command) ? READ_TIMEOUT : ACTION_TIMEOUT;
     const started = Date.now();
     return new Promise((resolve, reject) => {
-      execFileImpl(exe, argv, { windowsHide: true, timeout, encoding: 'buffer', maxBuffer: 64 << 20 }, (err, stdout) => {
+      const options = { windowsHide: true, timeout, encoding: 'buffer', maxBuffer: 64 << 20 };
+      if (fresh) options.mobingiFresh = true;
+      execFileImpl(exe, argv, options, (err, stdout) => {
         if (err && err.code === 'ENOENT') { reject(new MMError('MabinogiMobile_CLI.exe를 찾지 못했습니다.')); return; }
         if (err && err.killed) { reject(new MMError(`${command} -> 응답 시간 초과`)); return; }
         const code = err ? (typeof err.code === 'number' ? err.code : 1) : 0;
@@ -86,9 +92,9 @@ function create(o = {}) {
     } catch { return null; }
   }
 
-  async function call(command, body = null, { allowError = false } = {}) {
+  async function call(command, body = null, { allowError = false, fresh = false } = {}) {
     if (!ALLOWED.has(command)) throw new MMError(`보내지 않는 명령: ${command}`);
-    const { code, stdout, started } = await invoke(command, body);
+    const { code, stdout, started } = await invoke(command, body, fresh);
     if (code !== 0) throw new MMError(`${command} -> exit ${code} (${EXIT_MEANING[code] || 'unknown'})`);
     const data = parse(stdout, started);
     if (data === null || data === undefined) throw new MMError(`${command} -> 읽을 수 없는 응답`);
@@ -96,9 +102,10 @@ function create(o = {}) {
     return data;
   }
 
-  // the character, as far as the connector tells: [bag max weight, combat class] - null while loading
-  async function who() {
-    const v = await call('get_my_info');
+  // the character, as far as the connector tells: [bag max weight, combat class] - null while loading. fresh: not from
+  // the host broker's cache (the checks around paid calls)
+  async function who({ fresh = false } = {}) {
+    const v = await call('get_my_info', null, { fresh });
     const weight = (v && v.Vitals || {}).InventoryWeightMax;
     let job = v && v.EnabledCombatJobDisplayName;
     if (job && typeof job === 'object') job = job.Value;

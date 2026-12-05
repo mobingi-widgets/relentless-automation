@@ -323,6 +323,52 @@ test('one odd character read is read again a moment later and the run goes on (u
   assert.equal(api.paid, 1);
 });
 
+// the mobingi-addon host's game broker (docs/game-broker-design.md): reads may come from a cache of at least 5 s unless
+// asked fresh. The character check and the wing balance around paid calls must never take a cached value.
+class Brokered extends FakeConnector {
+  constructor() {
+    super();
+    this.reads = [];                           // [command, fresh] in order, paid calls too
+    this.real = '1000|test';                   // the character in the game now
+    this.cached = { who: '1000|test', wings: null };
+  }
+  async who({ fresh = false } = {}) {
+    this.reads.push(['get_my_info', fresh]);
+    if (fresh) this.cached.who = this.real;
+    return this.cached.who;
+  }
+  async call(command, body = null, { fresh = false, ...rest } = {}) {
+    if (command === 'get_currencies') {
+      this.reads.push([command, fresh]);
+      const now = await super.call(command, body, rest);
+      if (fresh || !this.cached.wings) this.cached.wings = now;
+      return this.cached.wings;
+    }
+    if (command.startsWith('execute_')) this.reads.push([command, false]);
+    return super.call(command, body, rest);
+  }
+}
+
+test('broker: before every paid call the character and the wings are read fresh; every balance read is fresh', async () => {
+  const api = new Brokered();
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 5);
+  assert.equal(await runner.run(), '비축 목표를 달성했습니다.');
+  const paidAt = api.reads.findIndex(([c]) => c === 'execute_altering');
+  assert.ok(paidAt > 0);
+  assert.deepEqual(api.reads.slice(0, paidAt).slice(-3), [['get_my_info', true], ['get_currencies', true], ['get_my_info', true]]);
+  assert.ok(api.reads.filter(([c]) => c === 'get_currencies').every(([, fresh]) => fresh));
+  assert.deepEqual(api.reads[0], ['get_my_info', true]);          // the start's fingerprint
+  assert.equal(await runner.wings(), 45);                          // measured, not the cache's 50
+});
+
+test('broker: a character changed under a cache still saying the old one is caught before the paid call', async () => {
+  const api = new Brokered();
+  const runner = await start(api, new Plan([{ ...STEEL, quantity: 186 }], RECIPES), 50);
+  api.real = '2090|other';                                         // the cache keeps answering 1000|test
+  await assert.rejects(runner.run(), (e) => /캐릭터/.test(e.message) && e.detail.endsWith('다시 읽은 값 2090|other'));
+  assert.deepEqual(api.commands, []);
+});
+
 test('the worker speaks the old pipe: request line in, status lines, then ended with the measured spend', async () => {
   const api = new FakeConnector();
   const child = spawnWorker({ api, poll: 1 });

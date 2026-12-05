@@ -88,3 +88,33 @@ test('findExe: MOBINGI_CLI, then the game folder, then PATH', () => {
   assert.equal(connector.findExe({}, (p) => p.startsWith('D:')), 'D:\\Program Files (x86)\\MabinogiMobile\\MabinogiMobile_CLI.exe');
   assert.equal(connector.findExe({}, () => false), 'MabinogiMobile_CLI.exe');
 });
+
+// the mobingi-addon host's game broker (docs/game-broker-design.md) answers reads from a cache of at least 5 s and
+// reads anew when execFile's options say mobingiFresh: true. Node ignores the option: the app installed on its own runs
+// the same.
+test('fresh reads carry mobingiFresh: true; other calls carry no such option', async () => {
+  const seen = [];
+  const execFileImpl = (exe, argv, options, cb) => { seen.push({ command: argv[0], options }); setImmediate(() => cb(null, Buffer.from('{}'))); };
+  const api = connector.create({ exe: 'fake.exe', execFileImpl, lastPath: path.join(os.tmpdir(), 'ra-none.json') });
+  await api.call('get_currencies', null, { fresh: true });
+  await api.call('get_items');
+  await api.call('execute_crafting', { displayName: 'x', craftCount: 1 }, { allowError: true });
+  await api.who({ fresh: true }).catch(() => {});
+  await api.who().catch(() => {});
+  assert.deepEqual(seen.map((s) => [s.command, s.options.mobingiFresh]),
+    [['get_currencies', true], ['get_items', undefined], ['execute_crafting', undefined], ['get_my_info', true], ['get_my_info', undefined]]);
+  assert.ok(seen.every((s) => !('mobingiFresh' in s.options) || s.options.mobingiFresh === true));
+  for (const s of seen) assert.equal(s.options.encoding, 'buffer');
+});
+
+test('installed on its own: Node\'s real execFile ignores mobingiFresh (same output, same exit)', async () => {
+  const { execFile } = require('node:child_process');
+  const run = (options) => new Promise((resolve) => execFile(process.execPath, ['-e', 'process.stdout.write("ok");process.exit(5)'],
+    { windowsHide: true, timeout: 30000, encoding: 'buffer', ...options }, (err, stdout) => resolve({ code: err?.code, out: stdout.toString() })));
+  assert.deepEqual(await run({ mobingiFresh: true }), await run({}));
+  assert.deepEqual(await run({ mobingiFresh: true }), { code: 5, out: 'ok' });
+});
+
+test('package.json declares the game broker cache only with the fresh reads in (mobingi.gameCache 1)', () => {
+  assert.equal(require('../package.json').mobingi?.gameCache, 1);
+});

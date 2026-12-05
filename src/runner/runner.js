@@ -165,16 +165,18 @@ class Runner {
 
   static async start(api, plan, budget, stop, resume, emit = () => {}, options) {
     const r = new Runner(api, plan, budget, stop, resume, emit, options);
-    r.who = await api.who();
+    r.who = await api.who({ fresh: true });
     if (r.who === null) throw new End('현재 캐릭터를 확인할 수 없습니다.');
     r.initialWings = await r.wings();
     return r;
   }
 
-  async validateCharacter(allowLoading = false) {
+  // fresh: read past the host broker's cache (connector.js) - the checks around paid calls and the run's end; the
+  // per-step check may take a read a few seconds old, a changed character is caught at the next paid call anyway
+  async validateCharacter(allowLoading = false, fresh = false) {
     let now;
     try {
-      now = await this.api.who();
+      now = await this.api.who({ fresh });
     } catch (error) {
       if (allowLoading && error instanceof this.api.GameError && error.code === 'loading') return false;
       throw error;
@@ -191,7 +193,7 @@ class Runner {
     if (await this.stop.wait(this.recheck)) return true;
     let again;
     try {
-      again = await this.api.who();
+      again = await this.api.who({ fresh: true });     // a cached first read must not be confirmed by itself
     } catch (error) {
       again = `오류 ${error?.code ?? error?.message ?? error}`;
     }
@@ -205,14 +207,15 @@ class Runner {
 
   read(command, body = null) { return this.api.call(command, body); }
 
-  async rows(command, body = null) {
-    const data = this.api.payloadList(await this.read(command, body));
+  async rows(command, body = null, fresh = false) {
+    const data = this.api.payloadList(await (fresh ? this.api.call(command, body, { fresh: true }) : this.read(command, body)));
     if (data === null) throw new End(`${command} 응답을 확인할 수 없습니다.`);
     return data;
   }
 
+  // always fresh: every balance read is a measurement (before a paid call, a refusal's charge, the run's spend)
   async wings() {
-    for (const row of await this.rows('get_currencies')) {
+    for (const row of await this.rows('get_currencies', null, true)) {
       if (row.DisplayName === this.api.WING && Number.isInteger(row.Amount)) return row.Amount;
     }
     throw new End('정령의 날개 잔액을 확인할 수 없습니다.');
@@ -265,12 +268,12 @@ class Runner {
   }
 
   async action(command, body = null, paid = false, dispatched = null) {
-    await this.validateCharacter();
+    await this.validateCharacter(false, paid);
     if (paid) {
       if ((this.billableAttempts + 1) * COST > this.budget) throw new End('정령의 날개 한도 또는 잔액에 도달했습니다.', 'limit');
       this.wingsBefore = await this.wings();      // refusedCost measures a refusal's charge from here
       if (this.wingsBefore < COST) throw new End('정령의 날개 한도 또는 잔액에 도달했습니다.', 'limit');
-      await this.validateCharacter();
+      await this.validateCharacter(false, true);
     }
     const finished = new Flag();
     if (this.stop.isSet()) throw new End('시나리오를 중지했습니다.');
@@ -719,7 +722,7 @@ async function runScenario({ api, request, recipes, stop, resume, emit, poll, on
   await runner.cancelChain;
   let spent = null;
   try {
-    await runner.validateCharacter();
+    await runner.validateCharacter(false, true);
     spent = runner.attempts ? Math.max(0, runner.initialWings - await runner.wings()) : 0;
   } catch (error) {
     if (!(error instanceof End || error instanceof api.MMError || error instanceof api.GameError)) throw error;

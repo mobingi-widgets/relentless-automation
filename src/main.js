@@ -293,7 +293,7 @@ function startAgent() {
 async function wingBalance() {
   if (pageTest) return 73000;
   const api = require('./runner/connector').create();
-  const rows = api.payloadList(await api.call('get_currencies'));
+  const rows = api.payloadList(await api.call('get_currencies', null, { fresh: true }));
   const row = (rows ?? []).find((r) => r.DisplayName === api.WING);
   if (!Number.isSafeInteger(row?.Amount)) throw new Error('정령의 날개 잔액을 읽지 못했습니다');
   return row.Amount;
