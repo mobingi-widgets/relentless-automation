@@ -8,7 +8,7 @@
 // - the character (bag max weight | class) must stay the one it started with, or it ends
 'use strict';
 
-const { Plan, Counter, PRODUCTS, CRAFT_ITEMS, BRANCH, TANNIN, COLHEN_WAYPOINT, COLHEN_LOG, QUEUE_LIMIT } = require('./stockpile');
+const { Plan, Action, Counter, PRODUCTS, CRAFT_ITEMS, BRANCH, TANNIN, COLHEN_WAYPOINT, COLHEN_LOG, QUEUE_LIMIT } = require('./stockpile');
 const words = require('./words');
 
 const COST = 5;
@@ -402,6 +402,7 @@ class Runner {
           if (this.retryOf(error)?.code === 'loading') continue;
           throw error;
         }
+        this.emit('work', '', { path: this.plan.taskPath(action, ...snapshot) });      // the tooltip's usable now (user 12-05)
         // HEAVY: the gather stops (stop_action is free) - user 12-01
         if (this.weight >= HEAVY || ['collect', 'alter', 'craft', 'done'].includes(next.kind) || this.gatherDone(action, snapshot)) {
           const stopped = await this.interrupt();
@@ -436,13 +437,14 @@ class Runner {
     return !shortage.has(tracked) || (action.count > 0 && usable.get(action.name) >= action.count);
   }
 
-  async craft(action) {
+  async craft(action, snapshot = null) {
     await this.measureWeight();
     if (this.weight === null) throw loadingEnd();
     if (this.weight >= FULL) throw heavyEnd();
     const count = Math.min(action.count, this.craftLimits[action.name] ?? MAX_CRAFT_REQUEST);
     const before = this.lastStock.get(action.name);
-    const result = await this.action('execute_crafting', { displayName: action.name, craftCount: count }, true);
+    const call = this.action('execute_crafting', { displayName: action.name, craftCount: count }, true);
+    const result = snapshot ? await this.craftCounting(call, Action('craft', action.name, count), snapshot, before) : await call;
     if (this.stop.isSet()) return;
     const ceiling = result.maxCount;
     if (result.error === 'invalid_count' && Number.isInteger(ceiling) && ceiling > 0 && ceiling < count) {
@@ -458,6 +460,32 @@ class Runner {
     if ((await this.snapshot())[0].get(action.name) <= before && !await this.stop.wait(this.poll)) {
       if ((await this.snapshot())[0].get(action.name) <= before) throw new End(`${action.name} 제작 후 재고 증가를 확인할 수 없습니다.`);
     }
+  }
+
+  // a craft call in flight (user 12-05): each craft's output lands in the storages at once, so a free get_items read
+  // every poll (5 s - not under the host broker's shortest cache) says what this call has made so far: the tooltip's
+  // (made/amount), from the count held when the run looked. Display only - a read that fails is skipped, the call's
+  // own answer decides as before; no read is left running when the call has answered.
+  async craftCounting(call, action, snapshot, before) {
+    let answered = false;
+    const settled = call.then(() => { answered = true; }, () => { answered = true; });
+    const show = (made) => this.emit('work', '', { path: this.plan.taskPath(action, ...snapshot, made) });
+    show(0);
+    while (!answered) {
+      await Promise.race([settled, sleep(this.poll)]);
+      if (answered) break;
+      let held = 0;
+      try {
+        for (const row of await this.rows('get_items')) {
+          if (row.DisplayName === action.name && ['inventory', 'character_storage', 'account_storage'].includes(row.Location) &&
+              Number.isInteger(row.Count) && row.Count > 0) held += row.Count;
+        }
+      } catch {
+        continue;
+      }
+      if (!answered) show(Math.max(0, held - before));
+    }
+    return call;
   }
 
   // -> { code, key, detail } when the error is a refusal that clears by waiting, else null
@@ -683,7 +711,7 @@ class Runner {
       await this.gather(action);
     } else if (action.kind === 'craft') {
       this.atColhen = false;
-      await this.craft(action);
+      await this.craft(action, snapshot);
     } else {
       this.atColhen = false;
       const command = action.kind === 'alter' ? 'execute_altering' : 'complete_altering_work';

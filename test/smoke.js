@@ -690,7 +690,7 @@ async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip
   await until(() => page("document.body.classList.contains('active')"), 'activation for work tooltip');
   const at = win.getBounds();
   cursor({ x: at.x + at.width / 2, y: at.y + at.width / 2 });
-  const work = ['목재+ (9개) 가공', '목재 (9개) 가공', '통나무 (30개) 채집 중'];
+  const work = ['목재+ (1,240/2,000개) 가공', '목재 (120/762개) 가공', '통나무 (640/2,140개) 채집 중'];
   scenarioStatus({ state: 'running', text: '통나무 · 채집', path: work });
   const workTip = await until(async () => {
     const window = lockTip();
@@ -699,7 +699,7 @@ async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip
   }, 'work tooltip with the dependency chain');
   assert.equal(workTip.isFocusable(), false);
   await capture(workTip, 'tip-work');
-  scenarioStatus({ state: 'work', path: ['목재+ (9개) 가공', '목재 (9개) 가공 완료 대기 중 (15m)'] });
+  scenarioStatus({ state: 'work', path: ['목재+ (1,240/2,000개) 가공', '목재 (9개) 가공 완료 대기 중 (15m)'] });
   await until(() => workTip.isVisible() && workTip.webContents.executeJavaScript("document.querySelector('#tip').textContent.endsWith('(15m)')"),
     'work tooltip shows the queue countdown');
   await capture(workTip, 'tip-work-wait');

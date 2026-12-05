@@ -98,7 +98,26 @@ test('optimized logs route through colhen and report the goal chain', async () =
   same(await plan.next(stock, stock, [], no, yes), Action('gather', '상급 통나무+', 1, '통나무', 'via'));
   const action = await plan.next(stock, stock, [], no, yes, false, null, true);
   same(action, Action('gather', '통나무', 0, '통나무', 'colhen'));
-  assert.deepEqual(plan.taskPath(action, stock, stock, []), ['목재+ (9개) 가공', '목재 (9개) 가공', '통나무 (30개) 채집 중']);
+  assert.deepEqual(plan.taskPath(action, stock, stock, []), ['목재+ (0/9개) 가공', '목재 (0/9개) 가공', '통나무 (0/30개) 채집 중']);
+});
+
+// user 12-05: a goal (held/goal), a material on the way (held/needed), a gather (usable now/aim), what runs now its amount
+test('the task path says held against goal and need, and a craft in flight what it made', () => {
+  const plan = new Plan([{ ...WOOD, quantity: 2000 }], RECIPES);
+  const s = C({ '목재+': 1240, '나무 진액': 400, 목재: 120 });
+  assert.deepEqual(plan.taskPath(Action('alter', '목재'), s, s, []), ['목재+ (1,240/2,000개) 가공', '목재 (3개) 가공 등록 중']);
+  // 760 short: 254 works of 3 목재 = 762; (762 - 120) / 3 -> 214 works of 10 통나무 = 2,140
+  assert.deepEqual(plan.taskPath(Action('gather', '통나무'), s, s, []), ['목재+ (1,240/2,000개) 가공', '목재 (120/762개) 가공', '통나무 (0/2,140개) 채집 중']);
+  // a gather with an aim of its own counts to it
+  const logs = C({ ...Object.fromEntries(s), 통나무: 900 });
+  assert.deepEqual(plan.taskPath(Action('gather', '통나무', 2500), logs, logs, []).at(-1), '통나무 (900/2,500개) 채집 중');
+  const kit = new Plan([{ ...KIT, quantity: 2000 }], { ...RECIPES, [KIT_NAME]: KIT_RECIPE });
+  const k = C({ [KIT_NAME]: 200 });
+  const craft = Action('craft', KIT_NAME, 1800);
+  assert.deepEqual(kit.taskPath(craft, k, k, []), [`${KIT_NAME} (1,800개) 제작 중`]);
+  assert.deepEqual(kit.taskPath(craft, k, k, [], 540), [`${KIT_NAME} (540/1,800개) 제작 중`]);
+  // a great success's extra output goes past the amount: shown as it is
+  assert.deepEqual(kit.taskPath(craft, k, k, [], 1834), [`${KIT_NAME} (1,834/1,800개) 제작 중`]);
 });
 
 test('sap can be gathered directly or with useful logs', async () => {

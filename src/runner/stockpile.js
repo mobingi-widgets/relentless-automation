@@ -190,10 +190,12 @@ class Plan {
     if (sources !== null) { order = this.sourceOrder; enabled = new Set(this.sourceOrder); scavenged = sources; }
     const requirements = new Counter();
     const needed = new Counter();
+    const total = new Counter();      // what each made material has to reach in all (the tooltip's 보유/필요)
     for (const name of order) {
       if (!enabled.has(name)) continue;
       const recipe = this.recipes[name];
       const required = this.reserve(name, stock, usable, multiplier) + requirements.get(name);
+      total.set(name, required);
       needed.set(name, batches(required - usable.get(name) - pending.get(name), recipe.per_work));
       for (const [material, count] of Object.entries(recipe.inputs)) requirements.add(material, count * needed.get(name));
     }
@@ -201,7 +203,7 @@ class Plan {
     for (const name of scavenged) {
       if (requirements.get(name) > usable.get(name) + pending.get(name)) shortage.set(name, requirements.get(name) - usable.get(name) - pending.get(name));
     }
-    return [needed, shortage];
+    return [needed, shortage, total];
   }
 
   gathering(stock, usable, works) {
@@ -446,7 +448,10 @@ class Plan {
     return null;
   }
 
-  taskPath(action, stock, usable, works) {
+  // The tooltip's path from a goal down to what runs now (user 12-05): a goal line says (held/goal), a material on the
+  // way (held/needed - the second number moves when the plan does), a gather (usable now/this gather's aim), the line
+  // that runs now its amount this time - a craft call in flight (made: what it has made so far) says (made/amount).
+  taskPath(action, stock, usable, works, made = null) {
     let waitLabel = '가공 완료 대기 중';
     if (action.kind === 'wait') {
       const unfinished = works.filter((w) => !complete(w) && this.facilities.includes(w.FacilityName));
@@ -459,12 +464,14 @@ class Plan {
       if (!shown) return [waitLabel];
       action = Action('wait', shown.DisplayName);
     }
-    const [needed] = this.needs(stock, usable, works);
+    const [needed, , total] = this.needs(stock, usable, works);
     const [shortage, , powder] = this.gathering(stock, usable, works);
-    const outputs = this.counts(works.filter(complete));
     const material = action.byproduct || (this.names[action.name] ?? action.name);
     let terminal = { alter: '가공 등록 중', collect: '수령 중', gather: '채집 중', craft: '제작 중', wait: waitLabel, decompose: '확보 대기 중' }[action.kind];
-    const step = (name, amount, label) => (amount ? `${name} (${amount.toLocaleString('en-US')}개) ${label}` : `${name} ${label}`);
+    const n = (value) => value.toLocaleString('en-US');
+    const step = (name, amount, label) => (amount ? `${name} (${n(amount)}개) ${label}` : `${name} ${label}`);
+    // (have/of개) - nothing when there is no "of" to show
+    const pair = (name, have, of, label) => (of ? `${name} (${n(have)}/${n(of)}개) ${label}` : `${name} ${label}`);
     const trace = (name) => {
       if (name === material) return [name];
       if (name === TANNIN && material === BRANCH && powder && this.gatherTannin) return [name, material];
@@ -485,18 +492,24 @@ class Plan {
     }
     const labels = [];
     for (const name of path.slice(0, -1)) {
-      const goal = Math.max(0, (this.targets.get(name) ?? 0) - stock.get(name));
       const recipe = this.recipes[name];
-      const amount = goal || (recipe ? needed.get(name) * recipe.per_work + outputs.get(name) : powder);
       const kind = this.crafts.has(name) ? '제작' : recipe ? '가공' : '확보';
-      labels.push(step(name, amount, kind));
+      if (this.targets.has(name)) labels.push(pair(name, stock.get(name), this.targets.get(name), kind));
+      else if (recipe) labels.push(pair(name, usable.get(name), total.get(name), kind));
+      else labels.push(pair(name, usable.get(name), powder && usable.get(name) + powder, kind));      // 타닌 가루 for 나뭇가지
+    }
+    if (action.kind === 'gather') {
+      const short = shortage.get(action.name) ?? 0;
+      const aim = action.count || (short && usable.get(action.name) + short);
+      if (material !== action.name) {
+        const left = shortage.get(material) ?? 0;
+        labels.push(pair(material, usable.get(material), left && usable.get(material) + left, '확보'));
+      }
+      if (action.route === 'via') terminal = '채집 · 콜헨 이동 중';
+      return [...labels, pair(action.name, usable.get(action.name), aim, terminal)];
     }
     let quantity = 0;
-    if (action.kind === 'gather') {
-      quantity = action.count ? Math.max(0, action.count - usable.get(action.name)) : (shortage.get(action.name) ?? 0);
-      if (material !== action.name) labels.push(step(material, shortage.get(material) ?? 0, '확보'));
-      if (action.route === 'via') terminal = '채집 · 콜헨 이동 중';
-    } else if (action.kind === 'collect') {
+    if (action.kind === 'collect') {
       const facility = (this.recipes[material] ?? {}).facility;
       quantity = this.counts(works.filter((w) => complete(w) && w.FacilityName === facility)).get(material);
     } else if (action.kind === 'wait') {
@@ -505,6 +518,8 @@ class Plan {
       quantity = action.count;
     } else {
       quantity = (action.count || 1) * this.recipes[material].per_work;
+      // made goes past the amount on a great success's extra output: shown as it is
+      if (action.kind === 'craft' && made !== null) return [...labels, `${action.name} (${n(made)}/${n(quantity)}개) ${terminal}`];
     }
     return [...labels, step(action.name, quantity, terminal)];
   }

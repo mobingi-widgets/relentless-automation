@@ -222,6 +222,47 @@ test('craft uses the live recipe and chunks only when the facility requires it',
   assert.equal(api.paid, 2);
 });
 
+// user 12-05: a craft call blocks while each craft's output lands at once - free reads in the meantime tell the tooltip
+// (made/amount), past the amount on an extra, and no paid call is added
+test('a craft in flight counts what it has made so far in the tooltip', async () => {
+  const release = new Flag();
+  class Slow extends FakeConnector {
+    async call(command, body) {
+      if (command === 'get_craftable_items') return [{ DisplayName: KIT_NAME, Craftable: true, ProducedPerCraft: 1,
+        Ingredients: Object.entries(KIT_INPUTS).map(([n, q]) => ({ DisplayName: n, Required: q, Owned: 0 })) }];
+      if (command === 'get_inventory') return { CurrentInventoryWeight: 50, MaxInventoryWeight: 1000 };
+      if (command === 'execute_crafting') {
+        this.commands.push(command);
+        this.paid += 1;
+        for (let i = 0; i < body.craftCount; i += 1) {      // one at a time, as the game
+          for (const [n, q] of Object.entries(KIT_INPUTS)) this.stock.add(n, -q);
+          this.stock.add(KIT_NAME, 1);
+          await sleep(15);
+        }
+        this.stock.add(KIT_NAME, 1);                        // a great success's extra
+        await release.wait(2000);
+        return { result: 'completed', craftCount: body.craftCount };
+      }
+      return super.call(command, body);
+    }
+  }
+  const api = new Slow();
+  for (const [n, q] of Object.entries(KIT_INPUTS)) api.stock.add(n, q * 4);
+  api.stock.add(KIT_NAME, 2);
+  const paths = [];
+  const emit = (state, text, data) => { if (data?.path) paths.push(data.path.at(-1)); };
+  const runner = await start(api, await makePlan(api, [{ ...KIT, quantity: 6 }], RECIPES), 5, { emit, poll: 10 });
+  const run = runner.run();
+  while (!paths.includes(`${KIT_NAME} (5/4개) 제작 중`)) await sleep(5);
+  release.set();
+  assert.equal(await run, '비축 목표를 달성했습니다.');
+  const counted = paths.filter((p) => p.includes('/4개) 제작 중')).map((p) => Number(p.match(/\((\d+)\//)[1]));
+  assert.equal(counted[0], 0);
+  assert.ok(counted.every((v, i) => !i || v >= counted[i - 1]), `goes up only: ${counted}`);
+  assert.deepEqual(api.commands, ['execute_crafting']);
+  assert.equal(api.paid, 1);
+});
+
 test('the budget refuses more than 10,000 wings (and anything not a multiple of 5)', () => {
   assert.equal(validateBudget(10000), 10000);
   for (const bad of [10005, 7, -5, 1.5, '1000', null]) assert.throws(() => validateBudget(bad), /날개 한도/);

@@ -71,6 +71,8 @@ function makeCase() {
   };
 }
 
+const uncounted = (line) => line.replace(/ \([0-9,]+(?:\/[0-9,]+)?개\)/g, '');
+
 async function runJs(c) {
   const out = {};
   let plan;
@@ -109,7 +111,9 @@ test('the Node planner decides as the Python one on generated cases', { skip: !h
     if (want.error || got.error) { assert.equal(!!got.error, !!want.error, `case ${i}: refused on one side only`); continue; }
     if (want.action.error || got.action.error) { assert.equal(!!got.action.error, !!want.action.error, `case ${i}: next() threw on one side only`); continue; }
     kinds[want.action.kind] = (kinds[want.action.kind] || 0) + 1;
-    assert.deepEqual(got, want, `case ${i} differs: ${JSON.stringify(cases[i])}`);
+    // the task path's counts left the Python's on 12-05 (have/of, stockpile.test.js): its lines and their order still match
+    for (const out of [got, want]) for (const key of ['path', 'wait']) if (out[key]) out[key] = out[key].map(uncounted);
+    assert.deepEqual(got, want,`case ${i} differs: ${JSON.stringify(cases[i])}`);
   }
   // the cases must reach every kind of decision, or the comparison proves little
   for (const kind of ['alter', 'collect', 'gather', 'craft', 'wait', 'done', 'stalled']) assert.ok(kinds[kind] > 0, `no case ended in ${kind}: ${JSON.stringify(kinds)}`);
