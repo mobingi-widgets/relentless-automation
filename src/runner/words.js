@@ -54,6 +54,7 @@ function refusal(result) {
 // a connector error (MMError / GameError, whose messages carry the command and the game's English) -> { text, detail }
 function failure(error) {
   const message = String(error?.message ?? error);
+  if (error?.searched) return { text: message, detail: error.searched };      // no exe: where it looked (findcli.js)
   if (error?.code && typeof error.code === 'string') return { text: REFUSALS[error.code] ?? '게임이 요청을 거절했습니다.', detail: message };
   const exit = /-> exit (\d+) \(/.exec(message);
   if (exit) return { text: EXITS[exit[1]] ?? '커넥터를 실행하지 못했습니다.', detail: message };

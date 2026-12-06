@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const connector = require('../src/runner/connector');
+const words = require('../src/runner/words');
 
 function fake(answers) {
   const sent = [];
@@ -83,10 +84,16 @@ test('who: bag max weight | class, null while loading', async () => {
   assert.equal(await api.who(), null);
 });
 
-test('findExe: MOBINGI_CLI, then the game folder, then PATH', () => {
-  assert.equal(connector.findExe({ MOBINGI_CLI: 'x.exe' }, (p) => p === 'x.exe'), 'x.exe');
-  assert.equal(connector.findExe({}, (p) => p.startsWith('D:')), 'D:\\Program Files (x86)\\MabinogiMobile\\MabinogiMobile_CLI.exe');
-  assert.equal(connector.findExe({}, () => false), 'MabinogiMobile_CLI.exe');
+// where the exe is: findcli.js (findcli.test.js); here that a call asks it and a missing one says where it looked -
+// in the log's detail, not the text (words.failure)
+test('the exe comes from findcli; a missing one: the text says so, the detail where it looked', async () => {
+  const seen = [];
+  const api = connector.create({ locate: async () => 'MabinogiMobile_CLI.exe', searched: () => '찾아본 곳: 레지스트리 없음 · PATH',
+    execFileImpl: (exe, argv, options, cb) => { seen.push(exe); setImmediate(() => cb(Object.assign(new Error('spawn'), { code: 'ENOENT' }))); } });
+  const error = await api.call('get_my_info').catch((e) => e);
+  assert.deepEqual(seen, ['MabinogiMobile_CLI.exe']);
+  assert.ok(error instanceof connector.MMError);
+  assert.deepEqual(words.failure(error), { text: 'MabinogiMobile_CLI.exe를 찾지 못했습니다.', detail: '찾아본 곳: 레지스트리 없음 · PATH' });
 });
 
 // the mobingi-addon host's game broker (docs/game-broker-design.md) answers reads from a cache of at least 5 s and

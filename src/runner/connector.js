@@ -5,7 +5,9 @@
 //   may go (the budget, the balance, the same character) is the runner's to check, before it calls.
 // - call(command, body, { allowError }) -> the parsed body. MMError when the CLI could not deliver it (exit != 0 -
 //   exit 3 = canceled, the message carries "-> exit 3 ("), GameError when the game refused and allowError is off.
-// - The exe: MOBINGI_CLI, else where the game puts it (Program Files (x86)\MabinogiMobile on C: - F:), else PATH.
+// - The exe: ../findcli.js (MOBINGI_CLI, the registry's install folder, a running game's folder, Program Files (x86) on
+//   C: - F:, PATH - the same file in 숙제도우미 and 무게추), asked at each call (kept once found); a missing one says
+//   where it looked (the log's detail).
 // - A body: an object as compact JSON; ASCII as it is, anything else as base64:<utf-8> - Windows eats Korean in argv.
 // - Actions block until the game ends them (the game itself answers by 9 minutes); reads get a timeout.
 // - fresh: a read that must not come from a cache - the character check and the wing balance around paid calls. Inside
@@ -17,6 +19,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
+const cli = require('../findcli');
 
 const READS = ['get_my_info', 'get_currencies', 'get_items', 'get_inventory', 'get_activity', 'get_altering_works',
   'get_alterable_items', 'get_gatherable_items', 'get_craftable_items', 'get_current_environment'];
@@ -26,7 +29,6 @@ const ALLOWED = new Set([...READS, ...FREE_ACTIONS, ...PAID]);
 const WING = '정령의 날개';
 const COST = 5;
 const EXIT_MEANING = { 2: 'usage_error', 3: 'canceled', 4: 'unknown_command', 5: 'disconnected' };
-const DEFAULT_EXES = 'CDEF'.split('').map((d) => `${d}:\\Program Files (x86)\\MabinogiMobile\\MabinogiMobile_CLI.exe`);
 const LAST_PATH = () => path.join(process.env.LOCALAPPDATA || '', 'MabinogiMobileCLI', 'last-response.json');
 const READ_TIMEOUT = 60 * 1000;
 const ACTION_TIMEOUT = 15 * 60 * 1000;      // a safety net only: the game answers an action by 9 minutes
@@ -34,12 +36,6 @@ const ACTION_TIMEOUT = 15 * 60 * 1000;      // a safety net only: the game answe
 class MMError extends Error {}
 class GameError extends Error {
   constructor(code, message, data) { super(`${code}${message ? ` · ${message}` : ''}`); this.code = code; this.data = data; }
-}
-
-function findExe(env = process.env, exists = fs.existsSync) {
-  if (env.MOBINGI_CLI && exists(env.MOBINGI_CLI)) return env.MOBINGI_CLI;
-  for (const p of DEFAULT_EXES) if (exists(p)) return p;
-  return 'MabinogiMobile_CLI.exe';
 }
 
 function encodeBody(body) {
@@ -61,13 +57,15 @@ function payloadList(data) {
   return null;
 }
 
-// create({ exe?, execFileImpl?, lastPath? }) -> { call, who, payloadList, WING, MMError, GameError }
+// create({ exe?, execFileImpl?, lastPath?, locate?, searched? }) -> { call, who, payloadList, WING, MMError, GameError }
 function create(o = {}) {
-  const exe = o.exe ?? findExe();
   const execFileImpl = o.execFileImpl ?? execFile;
   const lastPath = o.lastPath ?? LAST_PATH();
+  const locate = o.locate ?? cli.locate;
+  const searched = o.searched ?? cli.searched;
 
-  function invoke(command, body, fresh) {
+  async function invoke(command, body, fresh) {
+    const exe = o.exe ?? await locate();
     const encoded = encodeBody(body);
     const argv = encoded === null ? [command] : [command, encoded];
     const timeout = READS.includes(command) ? READ_TIMEOUT : ACTION_TIMEOUT;
@@ -76,7 +74,7 @@ function create(o = {}) {
       const options = { windowsHide: true, timeout, encoding: 'buffer', maxBuffer: 64 << 20 };
       if (fresh) options.mobingiFresh = true;
       execFileImpl(exe, argv, options, (err, stdout) => {
-        if (err && err.code === 'ENOENT') { reject(new MMError('MabinogiMobile_CLI.exe를 찾지 못했습니다.')); return; }
+        if (err && err.code === 'ENOENT') { reject(Object.assign(new MMError('MabinogiMobile_CLI.exe를 찾지 못했습니다.'), { searched: searched() })); return; }
         if (err && err.killed) { reject(new MMError(`${command} -> 응답 시간 초과`)); return; }
         const code = err ? (typeof err.code === 'number' ? err.code : 1) : 0;
         resolve({ code, stdout: Buffer.from(stdout || '').toString('utf8').trim(), started });
@@ -116,4 +114,4 @@ function create(o = {}) {
   return { call, who, payloadList, WING, MMError, GameError };
 }
 
-module.exports = { create, findExe, encodeBody, payloadList, ALLOWED, PAID, READS, WING, COST, MMError, GameError };
+module.exports = { create, encodeBody, payloadList, ALLOWED, PAID, READS, WING, COST, MMError, GameError };
