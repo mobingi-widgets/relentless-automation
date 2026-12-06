@@ -47,10 +47,10 @@ test('4. Program Files (x86)\\MabinogiMobile on C: - F:, then 5. PATH with where
   const none = machine({ env: { MOBINGI_CLI: 'X:\\gone.exe' }, read: { ...EMPTY, named: [REG], processes: [`${RUNNING}\\MabinogiMobile.exe`] } });
   assert.equal(await none.locator.locate(), EXE);
   assert.equal(none.locator.searched(), '찾아본 곳: MOBINGI_CLI X:\\gone.exe · G:\\Games\\MabinogiMobile\\MabinogiMobile_CLI.exe · ' +
-    'H:\\Somewhere\\Mabi\\MabinogiMobile_CLI.exe · C: ~ F:\\Program Files (x86)\\MabinogiMobile · PATH');
+    'H:\\Somewhere\\Mabi\\MabinogiMobile_CLI.exe · C: ~ F: 기본 위치 · PATH');
   const bare = machine();
   await bare.locator.locate();
-  assert.equal(bare.locator.searched(), '찾아본 곳: 레지스트리 없음 · 실행 중인 게임 없음 · C: ~ F:\\Program Files (x86)\\MabinogiMobile · PATH');
+  assert.equal(bare.locator.searched(), '찾아본 곳: 레지스트리 없음 · 실행 중인 게임 없음 · C: ~ F: 기본 위치 · PATH');
 });
 
 test('a path found is kept (one read); looked for again only once it is gone', async () => {

@@ -93,7 +93,7 @@ function createLocator({ env = process.env, exists = fs.existsSync, read = query
       if (!candidates.length) tried.push(`${label} 없음`);
     }
     for (const p of DEFAULT_EXES) if (exists(p)) return p;
-    tried.push('C: ~ F:\\Program Files (x86)\\MabinogiMobile', 'PATH');
+    tried.push('C: ~ F: 기본 위치', 'PATH');
     searched = `찾아본 곳: ${tried.join(' · ')}`;
     return null;
   }
