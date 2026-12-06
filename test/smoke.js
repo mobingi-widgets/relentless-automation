@@ -166,7 +166,7 @@ async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip
   setCliMissing(true, 'D:\\Games\\MabinogiMobile\\MabinogiMobile_CLI.exe');
   click('right');
   await until(() => card.getOpacity() === 1, 'menu (no connector)');
-  await until(() => menuPage("(document.querySelector('#rows > .row')?.textContent || '').includes('AI 커넥터를 찾지 못했습니다 · 커넥터 위치 지정…')"), 'the ⚠ line first');
+  await until(() => menuPage("(document.querySelector('#rows > .row')?.textContent || '').trim() === '⚠ AI 커넥터를 찾지 못했습니다'"), 'the ⚠ line first');
   assert.equal(await menuPage("document.querySelector('#rows > .row').classList.contains('warn')"), true);
   await menuPage("[...document.querySelectorAll('#rows > .row')].find((r) => r.textContent.trim() === '커넥터 위치 지정…').dispatchEvent(new MouseEvent('mouseenter'))");
   await until(() => menuPage("document.getElementById('hint').textContent.startsWith('지정: D:')"), '지정: <경로>');

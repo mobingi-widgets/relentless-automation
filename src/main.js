@@ -460,7 +460,7 @@ function sampleWorkTip(point) {
 
 function menuItems() {
   return [
-    ...(cliMissing ? [{ id: 'cli-pick', type: 'item', label: '⚠ AI 커넥터를 찾지 못했습니다 · 커넥터 위치 지정…', warn: true }] : []),
+    ...(cliMissing ? [{ id: 'cli-pick', type: 'item', label: '⚠ AI 커넥터를 찾지 못했습니다', tip: '눌러서 커넥터 위치 지정', warn: true }] : []),
     ...(lock?.topItems() ?? []),
     { type: 'title', label: NAME },
     { id: 'activate', type: 'item', label: stopping === 'force' ? '중단 요청 중' : stopping === 'finish' ? '강제 중단'
