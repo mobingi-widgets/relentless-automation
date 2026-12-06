@@ -49,7 +49,7 @@ async function capture(window, name) {
   fs.writeFileSync(path.join(process.env.RELENTLESS_CAPTURE, `${name}.png`), image.toPNG());
 }
 
-async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip, scenario, editor, webhooks, createTray, scenarioStatus, logEntries }) {
+async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip, scenario, editor, webhooks, createTray, scenarioStatus, logEntries, setCliMissing }) {
   const devPreview = path.basename(process.env.RELENTLESS_CAPTURE) === 'dev-preview';
   class TestTray extends EventEmitter {
     constructor(image) { super(); assert.equal(image.isEmpty(), false); }
@@ -135,7 +135,7 @@ async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip
     return copy.includes('자동 잠금') && copy;
   }, 'menu content');
   for (const label of expected) assert.ok(labels.includes(label), labels);
-  const groups = ['극악무도한 자동화', '활성화', '시나리오 선택', '웹훅 등록', ...(devPreview ? ['시나리오 미리보기'] : []),
+  const groups = ['극악무도한 자동화', '활성화', '시나리오 선택', '웹훅 등록', '커넥터 위치 지정…', ...(devPreview ? ['시나리오 미리보기'] : []),
     '|', '위젯 숨기기', '배율', '자동 잠금', '알림', '|', '업데이트', '|', '아이콘'];
   assert.deepEqual(await menuPage(`Array.from(document.querySelectorAll('#rows > *'), row =>
     row.classList.contains('sep') ? '|' : row.classList.contains('bar') ? '아이콘' : row.querySelector('.label').textContent)`), groups);
@@ -160,6 +160,20 @@ async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip
   await menuPage("window.ctx.pick('lock-auto')");
   await until(() => cfg().lock, 'auto-lock preference');
   await menuPage("window.ctx.pick('__close')");
+  await until(() => card.getOpacity() === 0, 'menu closed');
+
+  // 커넥터를 찾지 못할 때 (user 12-06): after a run that ended so, the ⚠ line first (opens the picker); "지정: <경로>"
+  setCliMissing(true, 'D:\\Games\\MabinogiMobile\\MabinogiMobile_CLI.exe');
+  click('right');
+  await until(() => card.getOpacity() === 1, 'menu (no connector)');
+  await until(() => menuPage("(document.querySelector('#rows > .row')?.textContent || '').includes('AI 커넥터를 찾지 못했습니다 · 커넥터 위치 지정…')"), 'the ⚠ line first');
+  assert.equal(await menuPage("document.querySelector('#rows > .row').classList.contains('warn')"), true);
+  await menuPage("[...document.querySelectorAll('#rows > .row')].find((r) => r.textContent.trim() === '커넥터 위치 지정…').dispatchEvent(new MouseEvent('mouseenter'))");
+  await until(() => menuPage("document.getElementById('hint').textContent.startsWith('지정: D:')"), '지정: <경로>');
+  await capture(card, 'menu-noexe');
+  await menuPage("window.ctx.pick('__close')");
+  await until(() => card.getOpacity() === 0, 'menu closed');
+  setCliMissing(false, null);
 
   click();
   await until(() => page("document.body.classList.contains('active')"), 'active after click');

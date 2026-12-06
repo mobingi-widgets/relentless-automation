@@ -460,14 +460,15 @@ function sampleWorkTip(point) {
 
 function menuItems() {
   return [
-    ...(cliMissing ? [{ id: 'cli-pick', type: 'item', label: '⚠ AI 커넥터를 찾지 못했습니다 · 커넥터 위치 지정…' }] : []),
+    ...(cliMissing ? [{ id: 'cli-pick', type: 'item', label: '⚠ AI 커넥터를 찾지 못했습니다 · 커넥터 위치 지정…', warn: true }] : []),
     ...(lock?.topItems() ?? []),
     { type: 'title', label: NAME },
     { id: 'activate', type: 'item', label: stopping === 'force' ? '중단 요청 중' : stopping === 'finish' ? '강제 중단'
       : active && runner.busy() ? '현재 작업 후 중지' : active ? '중지' : '활성화', disabled: stopping === 'force' },
     { id: 'scenario-select', type: 'item', label: '시나리오 선택', disabled: runner.busy() },
     { id: 'webhook', type: 'item', label: '웹훅 등록' },
-    { id: 'cli-pick', type: 'item', label: '커넥터 위치 지정…', tip: cfg.cliPath ? `지정: ${cfg.cliPath}` : '' },    ...(needsResume ? [{ id: 'resume', type: 'item', label: '인게임 팝업 닫고 재개' }] : []),
+    { id: 'cli-pick', type: 'item', label: '커넥터 위치 지정…', tip: cfg.cliPath ? `지정: ${cfg.cliPath}` : '' },
+    ...(needsResume ? [{ id: 'resume', type: 'item', label: '인게임 팝업 닫고 재개' }] : []),
     ...(DEV_PREVIEW && !active && !runner.busy() ? [{ id: 'preview', type: 'item', label: '시나리오 미리보기' }] : []),
     ...(DEV_PREVIEW && active && !runner.busy()
       ? [{ id: 'preview-blocked', type: 'toggle', label: '인게임 팝업 차단 미리보기', on: blocked }] : []),
@@ -655,7 +656,8 @@ async function start() {
     await require('../test/smoke').run({ win, lock, dock, cfg: () => cfg, cursor: (point) => { testCursor = point; },
       setGame: (rect) => { game = { found: true, rect }; place(); }, menu: () => menu?.window(), toast: toast.window,
       lockTip: () => lockTip?.window(), scenario: scenario.window(), editor, webhooks, createTray,
-      scenarioStatus: onScenarioStatus, logEntries: () => log.recent() });
+      scenarioStatus: onScenarioStatus, logEntries: () => log.recent(),
+      setCliMissing: (missing, picked) => { cliMissing = missing; cfg.cliPath = picked; } });
     return;
   }
   noGame = nogameLib.create({ setting: () => 'hide', quiet: autostartLib.quiet(process.argv), setMode: () => {},
