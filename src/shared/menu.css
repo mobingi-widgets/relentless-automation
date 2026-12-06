@@ -13,7 +13,7 @@ body { font: 700 12px/1.35 "Malgun Gothic", "Segoe UI", system-ui, sans-serif; c
 .row:hover { background: rgba(255,255,255,.09); }
 .row.info { cursor: default; min-height: 19px; font-weight: 400; font-size: 11px; color: #9aa0ad; }
 .row.info:hover { background: none; }
-.row.info.warn { color: #ff8a7e; }
+.row.info.warn, .row.item.warn { color: #ff8a7e; }
 .row.title { cursor: default; color: #fff; font-size: 11.5px; }
 .row.title:hover { background: none; }
 .row.disabled { opacity: .45; cursor: default; }
