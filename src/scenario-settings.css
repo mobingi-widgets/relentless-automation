@@ -2,7 +2,8 @@
 #card { height: calc(100vh - 70px); }
 #card > #columns, #card > form { flex: 1 1 auto; min-height: 0; }
 .fields { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; gap: 7px 10px; align-items: center; margin: 7px 0 10px; }
-.fields input, #item-picker { grid-column: 2 / -1; }
+.fields input, .fields select, #item-picker, .item-field { grid-column: 2 / -1; }
+.fields [hidden] { display: none; }
 .fields input, .fields select {
   min-width: 0; color: #fff; user-select: text; font: inherit; background: #11151b;
   border: 1px solid rgba(255,255,255,.2); border-radius: 6px; padding: 5px 7px;

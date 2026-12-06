@@ -454,7 +454,7 @@ async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip
     await until(() => page("document.querySelectorAll('#list .opt').length > 0"), 'item picker list');
     return [picker, page];
   };
-  const search = (page, text) => page(`(() => { const s = document.querySelector('#search');
+  const search = (page, text) => page(`(() => { document.querySelector('[role=tab]').click(); const s = document.querySelector('#search');
     s.value = ${JSON.stringify(text)}; s.dispatchEvent(new Event('input', { bubbles: true }));
     return [...document.querySelectorAll('#list .opt .n')].map((n) => n.textContent); })()`);
   const pickItem = async (name) => {
@@ -483,7 +483,7 @@ async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip
       [true, true, false, 'ⓘ 장비는 개수를 셀 수 없어 비축 목표로 고를 수 없습니다 · 횟수 수행 목표를 사용해 주세요', true]);
     await capture(picker, 'item-picker-equipment');
     // arrows and Enter pick; Escape clears the search first, then closes
-    await search(page, '합금');
+    assert.deepEqual(await search(page, '합금강'), ['합금강괴']);
     picker.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
     await until(() => !editor.pickerWindow(), 'Enter picks');
     await until(async () => await itemName() === '합금강괴', 'Enter picked 합금강괴');
@@ -606,6 +606,48 @@ async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip
   await goalPage("document.querySelector('#save').click()");
   await until(() => !editor.goalWindow(), 'goal was applied');
   assert.match(await settingsPage("document.querySelector('#goal-list').textContent"), /강철괴 950개 비축/);
+  // 횟수 수행 (user 12-07): equipment can be picked; the quantity says 제작 횟수 / 채집 개수; looked at, then cancelled
+  await settingsPage("document.querySelector('#count').click()");
+  const countGoal = await until(() => editor.goalWindow()?.isVisible() && editor.goalWindow(), 'count goal card');
+  const countPage = (js) => countGoal.webContents.executeJavaScript(js);
+  assert.equal(await countPage("document.querySelector('#title').textContent"), '목표 설정 · 횟수 수행');
+  assert.equal(await countPage("document.querySelector('#basis').hidden"), true);
+  {
+    await countPage("document.querySelector('#item').click()");
+    const picker = await until(() => editor.pickerWindow()?.isVisible() && editor.pickerWindow(), 'picker for a count goal');
+    const page = (js) => picker.webContents.executeJavaScript(js);
+    await until(() => page("document.querySelectorAll('#list .opt').length > 0"), 'count picker list');
+    await page(`(() => { [...document.querySelectorAll('[role=tab]')].find((t) => t.firstChild.textContent === '무기').click();
+      const s = document.querySelector('#search'); s.value = '크레센트'; s.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    assert.deepEqual(await page(`(() => { const row = [...document.querySelectorAll('#list .opt')].find((r) => r.querySelector('.n').textContent === '크레센트 엣지소드S');
+      row.click(); return [row.classList.contains('off'), document.querySelector('#hint').hidden, document.querySelector('#choose').disabled]; })()`), [false, true, false]);
+    await capture(picker, 'item-picker-count');
+    await page("document.querySelector('#choose').click()");
+    await until(() => !editor.pickerWindow(), 'count picker closed');
+  }
+  await until(() => countPage("document.querySelector('#item-name').textContent === '크레센트 엣지소드S'"), 'equipment in a count goal');
+  assert.equal(await countPage("document.querySelector('#quantity-label').textContent"), '제작 횟수');
+  assert.ok((await countPage("[...document.querySelectorAll('#options input')].map((i) => i.value).join(' ')")).includes('a:합금강괴'));
+  await countPage("document.querySelector('#quantity').value = '3'");
+  await capture(countGoal, 'scenario-goal-count-equipment');
+  {
+    await countPage("document.querySelector('#item').click()");
+    const picker = await until(() => editor.pickerWindow()?.isVisible() && editor.pickerWindow(), 'picker again');
+    const page = (js) => picker.webContents.executeJavaScript(js);
+    await until(() => page("document.querySelectorAll('#list .opt').length > 0"), 'picker list again');
+    await page(`(() => { [...document.querySelectorAll('[role=tab]')].find((t) => t.firstChild.textContent === '채집').click();
+      const s = document.querySelector('#search'); s.value = '철 광석'; s.dispatchEvent(new Event('input', { bubbles: true }));
+      [...document.querySelectorAll('#list .opt')].find((r) => r.querySelector('.n').textContent === '철 광석').click();
+      document.querySelector('#choose').click(); })()`);
+    await until(() => !editor.pickerWindow(), 'gather pick closed');
+  }
+  await until(() => countPage("document.querySelector('#item-name').textContent === '철 광석'"), 'a gathered item in a count goal');
+  assert.equal(await countPage("document.querySelector('#quantity-label').textContent"), '채집 개수');
+  assert.equal(await countPage("document.querySelector('#materials').hidden"), true);
+  await countPage("document.querySelector('#quantity').value = '200'");
+  await capture(countGoal, 'scenario-goal-count-gather');
+  await countPage("document.querySelector('#cancel').click()");
+  await until(() => !editor.goalWindow(), 'count goal cancelled');
   await settingsPage("document.querySelector('#save').click()");
   await until(() => scenarioPage("document.querySelector('#name').textContent === '강철괴 950 비축'"), 'overlay shows saved scenario');
   const scenarios = JSON.parse(fs.readFileSync(path.join(process.env.RELENTLESS_PAGE_TEST, 'overlay.json'), 'utf8')).scenarios;
