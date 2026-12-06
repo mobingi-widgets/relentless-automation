@@ -1,6 +1,6 @@
 {
   "name": "relentless-automation",
-  "version": "1.7.3",
+  "version": "1.8.0",
   "private": true,
   "description": "극악무도한 자동화 — 마비노기 모바일 아이템 비축 시나리오 오버레이 (AI 커넥터, 정령의 날개 한도 안에서)",
   "main": "src/main.js",
