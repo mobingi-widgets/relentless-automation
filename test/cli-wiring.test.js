@@ -26,7 +26,9 @@ test('the game window appearing forgets a "not found"', () => {
 });
 
 test('☰: the item always, the warning line after a run that ended on no connector', () => {
-  assert.match(main, /\{ id: 'cli-pick', type: 'item', label: '커넥터 위치 지정…', tip: cfg\.cliPath \? `지정: \$\{cfg\.cliPath\}` : '' \}/);
+  assert.match(main, /\{ id: 'cli-pick', type: 'item', label: '커넥터 위치 지정…', tip: cli\.shownPath\(cfg\.cliPath\) \? `지정: \$\{cli\.shownPath\(cfg\.cliPath\)\}` : '' \}/);
+  assert.match(main, /const r = host \? await host\.pick\(\) : await cli\.pick\(dialog,/);       // inside mobingi-addon: the host's picker
+  assert.match(main, /if \(!host\) \{ saveCfg\(\{ cliPath: r\.path \}\); cli\.setChosen/);
   assert.match(main, /cliMissing \? \[\{ id: 'cli-pick', type: 'item', label: '⚠ AI 커넥터를 찾지 못했습니다', tip: '눌러서 커넥터 위치 지정', warn: true \}\]/);
   assert.match(main, /cliMissing = info\.noexe === true;/);
   assert.match(main, /if \(id === 'cli-pick'\) setImmediate\(\(\) => void pickCli\(\)\);/);

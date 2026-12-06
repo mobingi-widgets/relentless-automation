@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const up = fs.existsSync(path.join(__dirname, '..', 'src', 'findcli.js')) ? '..' : path.join('..', '..');
-const { createLocator, exeIn, query, pick, isCli, masked, SCRIPT, ROOTS, EXE, DEFAULT_EXES } = require(path.join(__dirname, up, 'src', 'findcli.js'));
+const { createLocator, exeIn, query, pick, isCli, masked, hostCli, shownPath, SCRIPT, ROOTS, EXE, DEFAULT_EXES } = require(path.join(__dirname, up, 'src', 'findcli.js'));
 
 const EMPTY = { named: [], listed: [], processes: [] };
 const REG = 'G:\\Games\\MabinogiMobile';
@@ -130,6 +130,39 @@ test('nothing found: not searched again within 30 s, then again (the game may ha
   assert.equal(later, exeIn(RUNNING));
   assert.equal(await m.locator.locate(), EXE);       // (its read still says nothing - but it did read again)
   assert.equal(m.counted.reads, 2);
+});
+
+test('inside mobingi-addon: the host\'s path, read at every search (a change drops what was kept); the app\'s own not used', async () => {
+  const HOSTED = 'Q:/Host/MabinogiMobile_CLI.exe';
+  let hostAt = HOSTED;
+  const cliHook = { path: () => hostAt, pick: async () => ({ picked: false, path: null }) };
+  let inHost = true;
+  const have = new Set([HOSTED, PICKED, 'R:/Other/MabinogiMobile_CLI.exe']);
+  const locator = createLocator({ env: {}, exists: (p) => have.has(p), read: async () => EMPTY, now: () => 0,
+    chosen: () => PICKED, host: () => (inHost ? cliHook : null) });
+  assert.equal(await locator.locate(), HOSTED);
+  hostAt = 'R:/Other/MabinogiMobile_CLI.exe';
+  assert.equal(await locator.locate(), 'R:/Other/MabinogiMobile_CLI.exe');
+  hostAt = null;                                                          // nothing set in the host: not the app's own
+  assert.equal(await locator.locate(), EXE);
+  assert.match(locator.searched(), /^찾아본 곳: 레지스트리 없음/);
+  hostAt = 'Q:/Gone/MabinogiMobile_CLI.exe';                              // set, then gone: named, quietly passed
+  await locator.locate();
+  assert.match(locator.searched(), /^찾아본 곳: 호스트에서 지정한 경로 Q:\/Gone\/MabinogiMobile_CLI\.exe · /);
+  inHost = false;                                                         // standalone again: the app's own
+  assert.equal(await locator.locate(), PICKED);
+});
+
+test('the host hook: contract 1 with path and pick only; the path the menu shows', () => {
+  const cliHook = { path: () => 'Q:/H/MabinogiMobile_CLI.exe', pick: async () => ({ picked: false }) };
+  assert.equal(hostCli({}), null);
+  assert.equal(hostCli({ __mobingiHost: { contract: 2, cli: cliHook } }), null);
+  assert.equal(hostCli({ __mobingiHost: { contract: 1, cli: { path: () => null } } }), null);
+  assert.equal(hostCli({ __mobingiHost: { contract: 1, cli: cliHook } }), cliHook);
+  assert.equal(shownPath('P:/own.exe', {}), 'P:/own.exe');
+  assert.equal(shownPath(null, {}), null);
+  assert.equal(shownPath('P:/own.exe', { __mobingiHost: { contract: 1, cli: cliHook } }), 'Q:/H/MabinogiMobile_CLI.exe');
+  assert.equal(shownPath('P:/own.exe', { __mobingiHost: { contract: 1, cli: { ...cliHook, path: () => { throw new Error('x'); } } } }), null);
 });
 
 test('the read: one hidden PowerShell, reads only; a failure or odd output is "nothing there"', async () => {

@@ -424,11 +424,12 @@ async function pickCli() {
   picking = true;
   try {
     lockTip?.show(null);
-    const r = await cli.pick(dialog, win && !win.isDestroyed() ? win : null, cfg.cliPath || null);
-    if (!r) return;
+    // inside mobingi-addon the host's one path: its picker (its toast for another file); the app's own cliPath unused
+    const host = cli.hostCli();
+    const r = host ? await host.pick() : await cli.pick(dialog, win && !win.isDestroyed() ? win : null, cfg.cliPath || null);
+    if (!r || r.picked === false) return;
     if (r.wrong) { notify({ text: `${cli.EXE}를 골라 주세요`, level: 'warn' }); return; }
-    saveCfg({ cliPath: r.path });
-    cli.setChosen(() => cfg.cliPath || null);
+    if (!host) { saveCfg({ cliPath: r.path }); cli.setChosen(() => cfg.cliPath || null); }
     cliMissing = false;
     log?.log('info', NAME, '커넥터 위치 지정', r.path);
   } catch (error) {
@@ -467,7 +468,7 @@ function menuItems() {
       : active && runner.busy() ? '현재 작업 후 중지' : active ? '중지' : '활성화', disabled: stopping === 'force' },
     { id: 'scenario-select', type: 'item', label: '시나리오 선택', disabled: runner.busy() },
     { id: 'webhook', type: 'item', label: '웹훅 등록' },
-    { id: 'cli-pick', type: 'item', label: '커넥터 위치 지정…', tip: cfg.cliPath ? `지정: ${cfg.cliPath}` : '' },
+    { id: 'cli-pick', type: 'item', label: '커넥터 위치 지정…', tip: cli.shownPath(cfg.cliPath) ? `지정: ${cli.shownPath(cfg.cliPath)}` : '' },
     ...(needsResume ? [{ id: 'resume', type: 'item', label: '인게임 팝업 닫고 재개' }] : []),
     ...(DEV_PREVIEW && !active && !runner.busy() ? [{ id: 'preview', type: 'item', label: '시나리오 미리보기' }] : []),
     ...(DEV_PREVIEW && active && !runner.busy()
