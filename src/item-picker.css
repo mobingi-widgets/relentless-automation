@@ -27,8 +27,9 @@
 #list::-webkit-scrollbar, #rail::-webkit-scrollbar { width: 7px; }
 #list::-webkit-scrollbar-thumb, #rail::-webkit-scrollbar-thumb { background: rgba(255,255,255,.25); border-radius: 4px; }
 .opt { display: flex; align-items: center; gap: 6px; padding: 4px 8px; cursor: pointer; }
+.opt .ico { flex: none; width: 20px; height: 20px; }
 .opt .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tag { flex: none; font-size: 11px; line-height: 17px; padding: 0 6px; border-radius: 8px; background: #252c36; color: #aeb8c5; }
+.tag { flex: none; white-space: nowrap; font-size: 11px; line-height: 17px; padding: 0 6px; border-radius: 8px; background: #252c36; color: #aeb8c5; }
 .tag.g { background: transparent; border: 1px solid rgba(255,255,255,.14); }
 .opt.off { cursor: default; }
 .opt.off > :not(.info) { opacity: .5; }

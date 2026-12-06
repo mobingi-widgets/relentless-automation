@@ -3,6 +3,7 @@
 // 아이템 선택 (user 12-07: the modal, picture 5): search by name, the types on the left (the game's crafting menu + 채집),
 // grade chips for what the type holds. In a 비축 goal equipment is dimmed with ⓘ - the stock read cannot count it - and
 // the line under the list says what to use instead (approved wording).
+// Each row starts with its icon (item-icons.js: fan-redrawn SVG, user 12-07); the long name ellipsizes, the tags stay on one line.
 // payload: { items: [[name, methods, type, grade, equip]], mode: 'stockpile' | 'count', selected: name | null }
 const api = window.widget;
 const search = document.querySelector('#search');
@@ -24,6 +25,17 @@ let grade = null;
 let selected = null;
 let active = -1;
 let shown = [];
+const icons = new Map();
+
+function icon(row) {
+  if (!icons.has(row[0])) {
+    const box = document.createElement('span');
+    box.className = 'ico';
+    box.innerHTML = window.itemIcons?.svg(row[0], row[2], 20) ?? '';
+    icons.set(row[0], box);
+  }
+  return icons.get(row[0]).cloneNode(true);
+}
 
 const inType = (row, t) => t === '전체' || (t === '가공' ? row[1].includes('a') : t === '채집' ? row[1].includes('g') : row[1].includes('c') && row[2] === t);
 const off = (row) => mode === 'stockpile' && row[4] === 1;
@@ -83,7 +95,7 @@ function render() {
     el.className = off(row) ? 'opt off' : 'opt';
     el.setAttribute('role', 'option');
     el.setAttribute('aria-selected', String(row[0] === selected));
-    el.append(Object.assign(document.createElement('span'), { className: 'n', textContent: row[0] }));
+    el.append(icon(row), Object.assign(document.createElement('span'), { className: 'n', textContent: row[0] }));
     if (off(row)) el.append(Object.assign(document.createElement('span'), { className: 'info', textContent: 'i' }));
     el.append(Object.assign(document.createElement('span'), { className: 'tag', textContent: [...row[1]].map((m) => METHOD[m]).join('·') }));
     if (row[3]) el.append(Object.assign(document.createElement('span'), { className: 'tag g', textContent: row[3] }));
