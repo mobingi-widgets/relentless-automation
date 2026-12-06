@@ -93,7 +93,7 @@ test('the exe comes from findcli; a missing one: the text says so, the detail wh
   const error = await api.call('get_my_info').catch((e) => e);
   assert.deepEqual(seen, ['MabinogiMobile_CLI.exe']);
   assert.ok(error instanceof connector.MMError);
-  assert.deepEqual(words.failure(error), { text: 'MabinogiMobile_CLI.exe를 찾지 못했습니다.', detail: '찾아본 곳: 레지스트리 없음 · PATH' });
+  assert.deepEqual(words.failure(error), { text: 'AI 커넥터를 찾지 못했습니다 · 우클릭 → 커넥터 위치 지정…', detail: '찾아본 곳: 레지스트리 없음 · PATH', noexe: true });
 });
 
 // the mobingi-addon host's game broker (docs/game-broker-design.md) answers reads from a cache of at least 5 s and

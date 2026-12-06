@@ -750,7 +750,7 @@ async function runScenario({ api, request, recipes, stop, resume, emit, poll, on
   const plan = await makePlan(api, goals, recipes);
   const runner = await Runner.start(api, plan, budget, stop, resume, emit, { poll });
   onRunner(runner);
-  let text, outcome, detail = null;
+  let text, outcome, detail = null, noexe = false;
   try {
     text = await runner.run();
     outcome = stop.isSet() ? 'stopped' : text === DONE ? 'done' : 'problem';
@@ -759,6 +759,7 @@ async function runScenario({ api, request, recipes, stop, resume, emit, poll, on
     const said = error instanceof End ? { text: error.message, detail: error.detail } : words.failure(error);
     text = stop.isSet() ? '시나리오를 중지했습니다.' : said.text;
     detail = said.detail;
+    noexe = !stop.isSet() && !!said.noexe;
     outcome = stop.isSet() ? 'stopped' : error.code === 'limit' ? 'limit' : 'problem';
   }
   await runner.cancelChain;
@@ -769,7 +770,7 @@ async function runScenario({ api, request, recipes, stop, resume, emit, poll, on
   } catch (error) {
     if (!(error instanceof End || error instanceof api.MMError || error instanceof api.GameError)) throw error;
   }
-  return { runner, text, spent, attempts: runner.attempts, outcome, detail };
+  return { runner, text, spent, attempts: runner.attempts, outcome, detail, ...(noexe && { noexe }) };
 }
 
 module.exports = { Runner, End, Flag, makePlan, validateBudget, runScenario, dialogue, COST, MAX_BUDGET, RETRY_CHARGED, RETRY_FREE };

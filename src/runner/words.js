@@ -54,7 +54,8 @@ function refusal(result) {
 // a connector error (MMError / GameError, whose messages carry the command and the game's English) -> { text, detail }
 function failure(error) {
   const message = String(error?.message ?? error);
-  if (error?.searched) return { text: message, detail: error.searched };      // no exe: where it looked (findcli.js)
+  // no exe: where it looked (findcli.js) - and the way out (우클릭 → 커넥터 위치 지정…, main.js)
+  if (error?.searched !== undefined) return { text: 'AI 커넥터를 찾지 못했습니다 · 우클릭 → 커넥터 위치 지정…', detail: error.searched || null, noexe: true };
   if (error?.code && typeof error.code === 'string') return { text: REFUSALS[error.code] ?? '게임이 요청을 거절했습니다.', detail: message };
   const exit = /-> exit (\d+) \(/.exec(message);
   if (exit) return { text: EXITS[exit[1]] ?? '커넥터를 실행하지 못했습니다.', detail: message };

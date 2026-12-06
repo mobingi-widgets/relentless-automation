@@ -7,7 +7,8 @@ const { createInterface } = require('node:readline');
 
 const pageTest = process.env.RELENTLESS_PAGE_TEST;
 if (pageTest) require('./shared/offscreen').install();
-const { app, BrowserWindow, ipcMain, nativeImage, net, screen, Tray } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, nativeImage, net, screen, Tray } = require('electron');
+const cli = require('./findcli');
 const consent = require('./shared/consent');
 const ctxmenu = require('./shared/ctxmenu');
 const dockLib = require('./shared/dock');
@@ -62,6 +63,7 @@ let pauseNote = '';               // the pause's own text for the tooltip: a hea
 let workNote = '';                // the runner's note while running ("가방 무게 91% · 채집 쉼")
 let stopping = null;
 let stopWarning = '';
+let cliMissing = false;          // the last run ended on MabinogiMobile_CLI.exe not found: ☰'s first line says so
 let quitting = false;
 let scenarios = scenarioModel.defaults();
 let hidden = false;
@@ -218,6 +220,7 @@ function onScenarioStatus(info) {
     return;
   }
   if (info.state === 'ended') {
+    cliMissing = info.noexe === true;
     runInfo = null;
     setActive(false);
     if (quitting) app.quit();
@@ -413,6 +416,28 @@ function showLockTip(text) {
 const TOAST_SEC = 10;
 function notify(m) { return toast?.notify({ ...m, sec: TOAST_SEC }); }
 
+// ☰ → 커넥터 위치 지정… (user 12-06): the user points at MabinogiMobile_CLI.exe - kept in the settings (cfg.cliPath),
+// tried right after MOBINGI_CLI (findcli.js). Another file is not kept (a toast says so); no 'none' - pick again.
+let picking = false;
+async function pickCli() {
+  if (picking) return;
+  picking = true;
+  try {
+    lockTip?.show(null);
+    const r = await cli.pick(dialog, win && !win.isDestroyed() ? win : null, cfg.cliPath || null);
+    if (!r) return;
+    if (r.wrong) { notify({ text: `${cli.EXE}를 골라 주세요`, level: 'warn' }); return; }
+    saveCfg({ cliPath: r.path });
+    cli.setChosen(() => cfg.cliPath || null);
+    cliMissing = false;
+    log?.log('info', NAME, '커넥터 위치 지정', r.path);
+  } catch (error) {
+    log?.log('warn', NAME, '커넥터 위치 지정 실패', String(error?.message || error));
+  } finally {
+    picking = false;
+  }
+}
+
 function retryTip(now = Date.now()) {
   if (!retrying) return '';
   const left = Math.max(0, retrying.next - now);
@@ -435,12 +460,14 @@ function sampleWorkTip(point) {
 
 function menuItems() {
   return [
+    ...(cliMissing ? [{ id: 'cli-pick', type: 'item', label: '⚠ AI 커넥터를 찾지 못했습니다 · 커넥터 위치 지정…' }] : []),
     ...(lock?.topItems() ?? []),
     { type: 'title', label: NAME },
     { id: 'activate', type: 'item', label: stopping === 'force' ? '중단 요청 중' : stopping === 'finish' ? '강제 중단'
       : active && runner.busy() ? '현재 작업 후 중지' : active ? '중지' : '활성화', disabled: stopping === 'force' },
     { id: 'scenario-select', type: 'item', label: '시나리오 선택', disabled: runner.busy() },
-    { id: 'webhook', type: 'item', label: '웹훅 등록' },    ...(needsResume ? [{ id: 'resume', type: 'item', label: '인게임 팝업 닫고 재개' }] : []),
+    { id: 'webhook', type: 'item', label: '웹훅 등록' },
+    { id: 'cli-pick', type: 'item', label: '커넥터 위치 지정…', tip: cfg.cliPath ? `지정: ${cfg.cliPath}` : '' },    ...(needsResume ? [{ id: 'resume', type: 'item', label: '인게임 팝업 닫고 재개' }] : []),
     ...(DEV_PREVIEW && !active && !runner.busy() ? [{ id: 'preview', type: 'item', label: '시나리오 미리보기' }] : []),
     ...(DEV_PREVIEW && active && !runner.busy()
       ? [{ id: 'preview-blocked', type: 'toggle', label: '인게임 팝업 차단 미리보기', on: blocked }] : []),
@@ -482,6 +509,7 @@ function menuAct(id, option) {
   if (id === 'lock-auto') { lock.toggle(); return true; }
   if (id === 'notice') setImmediate(() => askNotice('view'));
   if (id === 'applog') setImmediate(() => logUi.open());
+  if (id === 'cli-pick') setImmediate(() => void pickCli());
   if (id === 'quit') app.quit();
   return false;
 }
@@ -568,6 +596,7 @@ function startTracker(keys, refocus) {
     try { next = JSON.parse(line); } catch { return; }
     if (next.type === 'keys') { keys.feed(next); return; }
     if (next.type === 'front') { refocus.done(); return; }
+    if (next.found && !game.found) cli.forget();      // the game just came: a 'not found' is looked at again now
     game = next;
     place();
     noGame?.tick(!!game.found);
@@ -579,6 +608,8 @@ async function start() {
   try { cfg = JSON.parse(fs.readFileSync(file('overlay.json'), 'utf8')); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   cfg.scale = scaleStep(cfg.scale);
+  cfg.cliPath = typeof cfg.cliPath === 'string' && cfg.cliPath ? cfg.cliPath : null;
+  cli.setChosen(() => cfg.cliPath || null);
   if (cfg.scenarios) {
     try { scenarios = scenarioModel.validate(cfg.scenarios); }
     catch (error) { console.error(`시나리오 설정: ${error.message}`); }

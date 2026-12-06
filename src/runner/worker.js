@@ -44,11 +44,11 @@ function spawnWorker({ api = connectorLib.create(), poll } = {}) {
       const result = await runScenario({ api, request, recipes: RECIPES, stop, resume, emit, poll,
         onRunner: (r) => { runner = r; } });
       publish('ended', result.text, { spent: result.spent, attempts: result.attempts, outcome: result.outcome,
-        ...(result.detail && { detail: result.detail }) });
+        ...(result.detail && { detail: result.detail }), ...(result.noexe && { noexe: true }) });
     } catch (error) {
       // before the run starts (the plan, the character): End is Korean already; the connector's errors are not
       const said = error instanceof End ? { text: error.message, detail: error.detail } : words.failure(error);
-      publish('ended', said.text, { spent: null, outcome: 'problem', ...(said.detail && { detail: said.detail }) });
+      publish('ended', said.text, { spent: null, outcome: 'problem', ...(said.detail && { detail: said.detail }), ...(said.noexe && { noexe: true }) });
     } finally {
       child.stdout.end();
       setImmediate(() => child.emit('close', 0));

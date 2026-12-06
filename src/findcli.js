@@ -1,15 +1,17 @@
 // findcli.js - where MabinogiMobile_CLI.exe is. The same file in 극악무도한 자동화 · 숙제도우미 · 무게추 (user 12-06: a game
 // installed somewhere other than Program Files (x86)\MabinogiMobile on C: - F: left another PC with "CLI 없음").
-// Looked for in this order - a folder counts only if the exe is in it:
+// Looked for in this order - a file counts only if it is there:
 //   1. MOBINGI_CLI
-//   2. the game's install folder in the registry: Uninstall\MabinogiM's InstallLocation (HKLM WOW6432Node, HKLM, HKCU),
+//   2. the path the user picked (☰ → 커넥터 위치 지정…, kept in the app's settings: setChosen) - gone: the next step, quietly
+//   3. the game's install folder in the registry: Uninstall\MabinogiM's InstallLocation (HKLM WOW6432Node, HKLM, HKCU),
 //      then any Uninstall entry whose DisplayName is 마비노기 모바일 / Mabinogi Mobile (the key's name may change)
-//   3. the folder of a running MabinogiMobile.exe
-//   4. Program Files (x86)\MabinogiMobile on C: - F:
-//   5. PATH (the bare name - a missing one fails to start: 'noexe')
-// 2 and 3 are one hidden PowerShell read (reads only), asked off the main thread; it failing is the same as finding
-// nothing there. A path found is kept until it is gone; a search that found nothing is not run again within 30 s,
-// and searched() says where it looked (paths only) for the log line of a 'noexe'.
+//   4. the folder of a running MabinogiMobile.exe
+//   5. Program Files (x86)\MabinogiMobile, then the Nexon launcher's Nexon\MabinogiMobile - each on C: - F:
+//   6. PATH (the bare name - a missing one fails to start: 'noexe')
+// 3 and 4 are one hidden PowerShell read (reads only), asked off the main thread; it failing is the same as finding
+// nothing there. A path found is kept until it is gone; a search that found nothing is not run again within 30 s -
+// unless forget() (the game window just appeared: the app started before the game) or a newly picked path. searched()
+// says where it looked (paths only, a user folder's name left out) for the log line of a 'noexe'.
 'use strict';
 
 const fs = require('node:fs');
@@ -17,7 +19,9 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 
 const EXE = 'MabinogiMobile_CLI.exe';
-const DEFAULT_EXES = 'CDEF'.split('').map((d) => `${d}:\\Program Files (x86)\\MabinogiMobile\\${EXE}`);
+const DRIVES = 'CDEF'.split('');
+const DEFAULT_EXES = [...DRIVES.map((d) => `${d}:\\Program Files (x86)\\MabinogiMobile\\${EXE}`),
+  ...DRIVES.map((d) => `${d}:\\Nexon\\MabinogiMobile\\${EXE}`)];
 const RETRY = 30 * 1000;      // (the widget's src/game.py waits as long)
 const UNINSTALL = '\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall';
 const ROOTS = ['HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall', `HKLM:${UNINSTALL}`, `HKCU:${UNINSTALL}`];
@@ -71,24 +75,35 @@ function query({ execFileImpl = execFile, timeout = 15000 } = {}) {
 // "D:\Games\MabinogiMobile\" or "\"D:\...\"" -> the exe in it
 const exeIn = (folder) => path.win32.join(folder.trim().replace(/^"+|"+$/g, ''), EXE);
 
-function createLocator({ env = process.env, exists = fs.existsSync, read = query, now = Date.now, retry = RETRY } = {}) {
+// a picked file is the connector only by its name (the file picker's filter is a hint, not a rule)
+const isCli = (file) => typeof file === 'string' && path.win32.basename(file).toLowerCase() === EXE.toLowerCase();
+// the log line names paths, not people: a user folder's name (...\Users\<name>\...) becomes …
+const masked = (p) => String(p).replace(/(\\Users\\)[^\\]+/gi, '$1…');
+
+function createLocator({ env = process.env, exists = fs.existsSync, read = query, now = Date.now, retry = RETRY, chosen = () => null } = {}) {
   let found = null;
   let missedAt = -Infinity;
   let searched = '';
   let pending = null;
+  let picked = chosen;
 
   async function search() {
     const tried = [];
     if (env.MOBINGI_CLI) {
       if (exists(env.MOBINGI_CLI)) return env.MOBINGI_CLI;
-      tried.push(`MOBINGI_CLI ${env.MOBINGI_CLI}`);
+      tried.push(`MOBINGI_CLI ${masked(env.MOBINGI_CLI)}`);
+    }
+    const mine = picked();
+    if (isCli(mine)) {
+      if (exists(mine)) return mine;
+      tried.push(`지정한 경로 ${masked(mine)}`);
     }
     const r = await read();
     const steps = [['레지스트리', [...r.named, ...r.listed].map(exeIn)], ['실행 중인 게임', r.processes.map((p) => exeIn(path.win32.dirname(p)))]];
     for (const [label, candidates] of steps) {
       for (const p of [...new Set(candidates)]) {
         if (exists(p)) return p;
-        tried.push(p);
+        tried.push(masked(p));
       }
       if (!candidates.length) tried.push(`${label} 없음`);
     }
@@ -110,9 +125,31 @@ function createLocator({ env = process.env, exists = fs.existsSync, read = query
     return EXE;
   }
 
-  return { locate, searched: () => searched };
+  // the game window just appeared (the app was started first): the next locate() looks again at once
+  function forget() { missedAt = -Infinity; }
+
+  // the user's pick (() -> path | null): what was found before no longer counts
+  function setChosen(fn) {
+    picked = typeof fn === 'function' ? fn : () => null;
+    found = null;
+    missedAt = -Infinity;
+  }
+
+  return { locate, searched: () => searched, forget, setChosen };
+}
+
+// ☰ → 커넥터 위치 지정…: Electron's dialog (passed in - this file stays plain Node) -> { path } | { wrong: file name } | null
+// (cancelled). Only MabinogiMobile_CLI.exe is taken; the caller saves the path and calls setChosen.
+async function pick(dialog, parent, current = null) {
+  const options = { title: `${EXE} 선택`, properties: ['openFile'], filters: [{ name: EXE, extensions: ['exe'] }],
+    ...(current ? { defaultPath: current } : {}) };
+  const r = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
+  if (!r || r.canceled || !r.filePaths || !r.filePaths.length) return null;
+  const file = r.filePaths[0];
+  return isCli(file) ? { path: file } : { wrong: path.win32.basename(file) };
 }
 
 const shared = createLocator();
 
-module.exports = { locate: shared.locate, searched: shared.searched, createLocator, query, exeIn, EXE, DEFAULT_EXES, ROOTS, SCRIPT };
+module.exports = { locate: shared.locate, searched: shared.searched, forget: shared.forget, setChosen: shared.setChosen, pick, isCli,
+  createLocator, query, exeIn, masked, EXE, DEFAULT_EXES, ROOTS, SCRIPT };

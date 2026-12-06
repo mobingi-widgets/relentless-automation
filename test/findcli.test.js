@@ -8,18 +8,71 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const up = fs.existsSync(path.join(__dirname, '..', 'src', 'findcli.js')) ? '..' : path.join('..', '..');
-const { createLocator, exeIn, query, SCRIPT, ROOTS, EXE, DEFAULT_EXES } = require(path.join(__dirname, up, 'src', 'findcli.js'));
+const { createLocator, exeIn, query, pick, isCli, masked, SCRIPT, ROOTS, EXE, DEFAULT_EXES } = require(path.join(__dirname, up, 'src', 'findcli.js'));
 
 const EMPTY = { named: [], listed: [], processes: [] };
 const REG = 'G:\\Games\\MabinogiMobile';
 const RUNNING = 'H:\\Somewhere\\Mabi';
+const PICKED = 'P:\\Mine\\MabinogiMobile_CLI.exe';
 // a locator over a made-up machine: files = the exes that exist, reads = the registry / process answer
-function machine({ files = [], read = EMPTY, env = {}, clock = { t: 0 } } = {}) {
+function machine({ files = [], read = EMPTY, env = {}, clock = { t: 0 }, chosen } = {}) {
   const have = new Set(files);
   const counted = { reads: 0 };
-  const locator = createLocator({ env, exists: (p) => have.has(p), read: async () => { counted.reads += 1; return read; }, now: () => clock.t });
+  const locator = createLocator({ env, exists: (p) => have.has(p), read: async () => { counted.reads += 1; return read; }, now: () => clock.t,
+    ...(chosen ? { chosen } : {}) });
   return { locator, have, counted, clock };
 }
+
+test('2. the path the user picked: after MOBINGI_CLI, before the registry (no read); gone or not the CLI: passed by', async () => {
+  const m = machine({ files: [PICKED, exeIn(REG)], read: { ...EMPTY, named: [REG] }, chosen: () => PICKED });
+  assert.equal(await m.locator.locate(), PICKED);
+  assert.equal(m.counted.reads, 0);
+  const env = machine({ env: { MOBINGI_CLI: 'X:\\cli.exe' }, files: ['X:\\cli.exe', PICKED], chosen: () => PICKED });
+  assert.equal(await env.locator.locate(), 'X:\\cli.exe');
+  const gone = machine({ files: [exeIn(REG)], read: { ...EMPTY, named: [REG] }, chosen: () => PICKED });
+  assert.equal(await gone.locator.locate(), exeIn(REG));
+  const other = machine({ files: ['P:\\Mine\\notepad.exe', exeIn(REG)], read: { ...EMPTY, named: [REG] }, chosen: () => 'P:\\Mine\\notepad.exe' });
+  assert.equal(await other.locator.locate(), exeIn(REG));
+});
+
+test('a new pick drops what was found; the game window appearing (forget) looks again at once', async () => {
+  const m = machine({ files: [exeIn(REG), PICKED], read: { ...EMPTY, named: [REG] } });
+  assert.equal(await m.locator.locate(), exeIn(REG));
+  m.locator.setChosen(() => PICKED);
+  assert.equal(await m.locator.locate(), PICKED);
+  const late = machine();                                     // started before the game: nothing yet
+  assert.equal(await late.locator.locate(), EXE);
+  late.have.add(DEFAULT_EXES[0]);
+  assert.equal(await late.locator.locate(), EXE);             // (within 30 s: not looked again)
+  late.locator.forget();
+  assert.equal(await late.locator.locate(), DEFAULT_EXES[0]);
+  assert.equal(late.counted.reads, 2);
+});
+
+test('the Nexon launcher\'s folder on C: - F:, after Program Files (x86)', async () => {
+  assert.deepEqual(DEFAULT_EXES.map((p) => p.slice(0, 3) + p.split('\\')[1]), ['C:\\Program Files (x86)', 'D:\\Program Files (x86)',
+    'E:\\Program Files (x86)', 'F:\\Program Files (x86)', 'C:\\Nexon', 'D:\\Nexon', 'E:\\Nexon', 'F:\\Nexon']);
+  const m = machine({ files: ['C:\\Nexon\\MabinogiMobile\\MabinogiMobile_CLI.exe'] });
+  assert.equal(await m.locator.locate(), 'C:\\Nexon\\MabinogiMobile\\MabinogiMobile_CLI.exe');
+});
+
+test('the log line leaves a user folder\'s name out; a picked path that is gone is named', async () => {
+  assert.equal(masked('C:\\Users\\someone\\Games\\MabinogiMobile_CLI.exe'), 'C:\\Users\\…\\Games\\MabinogiMobile_CLI.exe');
+  const m = machine({ chosen: () => 'C:\\Users\\someone\\MabinogiMobile_CLI.exe' });
+  await m.locator.locate();
+  assert.match(m.locator.searched(), /^찾아본 곳: 지정한 경로 C:\\Users\\…\\MabinogiMobile_CLI\.exe · 레지스트리 없음/);
+});
+
+test('커넥터 위치 지정…: only MabinogiMobile_CLI.exe is taken; cancel is nothing', async () => {
+  const dialog = (answer) => ({ asked: null, async showOpenDialog(...a) { this.asked = a.at(-1); return answer; } });
+  const ok = dialog({ canceled: false, filePaths: ['Z:\\any\\mabinogimobile_cli.EXE'] });
+  assert.deepEqual(await pick(ok, null), { path: 'Z:\\any\\mabinogimobile_cli.EXE' });
+  assert.equal(ok.asked.title, 'MabinogiMobile_CLI.exe 선택');
+  assert.deepEqual(ok.asked.filters, [{ name: 'MabinogiMobile_CLI.exe', extensions: ['exe'] }]);
+  assert.deepEqual(await pick(dialog({ canceled: false, filePaths: ['Z:\\any\\MabinogiMobile.exe'] }), null), { wrong: 'MabinogiMobile.exe' });
+  assert.equal(await pick(dialog({ canceled: true, filePaths: [] }), null), null);
+  assert.ok(isCli('a\\MabinogiMobile_CLI.exe') && !isCli('') && !isCli(null) && !isCli('a\\MabinogiMobile_CLI.exe.bak'));
+});
 
 test('1. MOBINGI_CLI first (no registry read); one that is gone is passed by', async () => {
   const m = machine({ env: { MOBINGI_CLI: 'X:\\cli.exe' }, files: ['X:\\cli.exe', exeIn(REG)], read: { ...EMPTY, named: [REG] } });
