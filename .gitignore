@@ -1,3 +1,5 @@
 /node_modules/
 /artifacts/
 /dist/
+# the item data extraction script is never kept, published or shipped (user 2026-12-07: the data yes, the script no)
+/scripts/extract_*
