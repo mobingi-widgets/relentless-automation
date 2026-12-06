@@ -89,9 +89,15 @@ function compactDuration(seconds) {
 
 const Action = (kind, name = '', count = 0, byproduct = '', route = '') => Object.freeze({ kind, name, count, byproduct, route });
 
+// a goal's product and its options' materials: the legacy items (PRODUCTS), or any catalog item (user 12-07) whose
+// options are "c:<name>" craft · "a:<name>" 가공 · "g:<name>" gather
+const generic = (goal) => !Object.hasOwn(PRODUCTS, goal.item);
+const productOf = (goal) => (generic(goal) ? [goal.item, Object.fromEntries(goal.options.map((o) => [o, o.slice(2)]))] : PRODUCTS[goal.item]);
+const gathers = (option) => GATHER.has(option) || option.startsWith('g:');
+
 class Plan {
   constructor(goals, recipes) {
-    this.goals = goals.map((goal) => ({ ...goal, options: goal.options.filter((o) => Object.hasOwn(PRODUCTS[goal.item][1], o)) }));
+    this.goals = goals.map((goal) => ({ ...goal, options: goal.options.filter((o) => Object.hasOwn(productOf(goal)[1], o)) }));
     this.recipes = { ...ALTER_RECIPES, ...recipes };
     const R = this.recipes;
     this.names = {};
@@ -101,15 +107,27 @@ class Plan {
     this.products = new Set();
     this.crafts = new Set();
     this.auto = new Map();
+    this.gathered = new Set();      // gather goals: no recipe, the target itself is gathered
+    this.counted = new Map();       // 횟수 수행 goals: name -> method; the runner's tally stands in for the stock
     for (const goal of this.goals) {
-      const [name, options] = PRODUCTS[goal.item];
-      this.targets.set(name, Math.max(this.targets.get(name) ?? 0, goal.quantity));
+      const [name, options] = productOf(goal);
+      // a count goal is in units of the product: crafts / works x per_work, items gathered
+      const per = goal.type === 'count' && goal.method !== 'gather' ? R[name]?.per_work ?? 1 : 1;
+      this.targets.set(name, Math.max(this.targets.get(name) ?? 0, goal.quantity * per));
+      if (goal.type === 'count') this.counted.set(name, goal.method);
+      for (const o of goal.options) {
+        if (gathers(o)) continue;
+        this.products.add(options[o]);
+        if (o.startsWith('c:')) this.crafts.add(options[o]);
+        if (!R[options[o]]) throw new Error(`${options[o]} 레시피를 확인할 수 없습니다.`);
+      }
+      if (generic(goal) && goal.method === 'gather') { this.gathered.add(name); continue; }
       this.products.add(name);
-      for (const o of goal.options) if (!GATHER.has(o)) this.products.add(options[o]);
       if (!R[name]) throw new Error(`${name} 레시피를 확인할 수 없습니다.`);
       if (R[name].kind === 'craft') {
         this.crafts.add(name);
-        this.auto.set(name, this.alterInputs(name));
+        // the legacy craft items make their 가공 inputs on their own; any other item only what its options say
+        this.auto.set(name, generic(goal) ? new Set() : this.alterInputs(name));
         for (const n of this.auto.get(name)) this.products.add(n);
       }
     }
@@ -118,14 +136,14 @@ class Plan {
     this.gatherModes = new Map();
     this.gatherTannin = false;
     for (const goal of this.goals) {
-      const options = PRODUCTS[goal.item][1];
-      if (goal.options.includes('tannin')) this.gatherTannin = true;
+      const options = productOf(goal)[1];
+      if (goal.options.includes('tannin') || goal.options.includes(`g:${TANNIN}`)) this.gatherTannin = true;
       for (const [option, mode] of Object.entries(goal.gatherModes ?? {})) {
         if (['stone', 'branch', 'sap', 'tannin', 'log'].includes(option) && goal.options.includes(option)) this.gatherModes.set(options[option], mode);
       }
     }
-    const sourceProducts = new Set(this.targets.keys());
-    if (this.gatherModes.size) for (const name of this.targets.keys()) for (const n of this.alterInputs(name)) sourceProducts.add(n);
+    const sourceProducts = new Set([...this.targets.keys()].filter((n) => !this.gathered.has(n)));
+    if (this.gatherModes.size) for (const name of sourceProducts) for (const n of this.alterInputs(name)) sourceProducts.add(n);
     this.sourceOrder = this.producerOrder(sourceProducts);
     this.rawInputs = new Set(this.sourceOrder.flatMap((name) => Object.keys(R[name].inputs)));
   }
@@ -171,7 +189,7 @@ class Plan {
     const result = new Counter();
     for (const work of works) {
       const name = this.names[work.DisplayName];
-      if (name !== undefined && this.recipes[name] && this.recipes[name].facility) result.add(name, this.recipes[name].per_work);
+      if (name !== undefined && this.recipes[name] && this.recipes[name].facility && !this.counted.has(name)) result.add(name, this.recipes[name].per_work);
     }
     return result;
   }
@@ -181,10 +199,10 @@ class Plan {
     let enabled = new Set(this.targets.keys());
     let scavenged = new Set();
     for (const goal of this.goals) {
-      const [name, options] = PRODUCTS[goal.item];
+      const [name, options] = productOf(goal);
       if (stock.get(name) >= this.targets.get(name)) continue;
       for (const n of this.auto.get(name) ?? []) enabled.add(n);
-      for (const o of goal.options) (GATHER.has(o) ? scavenged : enabled).add(options[o]);
+      for (const o of goal.options) (gathers(o) ? scavenged : enabled).add(options[o]);
     }
     let order = this.order;
     if (sources !== null) { order = this.sourceOrder; enabled = new Set(this.sourceOrder); scavenged = sources; }
@@ -202,6 +220,13 @@ class Plan {
     const shortage = new Map();
     for (const name of scavenged) {
       if (requirements.get(name) > usable.get(name) + pending.get(name)) shortage.set(name, requirements.get(name) - usable.get(name) - pending.get(name));
+    }
+    // a gather goal: what the target still lacks, besides what the other goals need of it
+    if (sources === null) {
+      for (const name of this.gathered) {
+        const left = this.targets.get(name) * multiplier - stock.get(name);
+        if (left > 0) shortage.set(name, (shortage.get(name) ?? 0) + left);
+      }
     }
     return [needed, shortage, total];
   }
@@ -525,5 +550,5 @@ class Plan {
   }
 }
 
-module.exports = { Plan, Action, Counter, PRODUCTS, CRAFT_ITEMS, GATHER, ALTER_RECIPES, QUEUE_LIMIT, BRANCH, TANNIN,
+module.exports = { Plan, Action, Counter, PRODUCTS, CRAFT_ITEMS, GATHER, ALTER_RECIPES, QUEUE_LIMIT, BRANCH, TANNIN, productOf,
   COLHEN_WAYPOINT, COLHEN_LOG, complete, batches, compactDuration };

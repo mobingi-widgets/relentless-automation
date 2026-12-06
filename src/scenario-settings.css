@@ -41,6 +41,18 @@ h2, legend { font-size: 14px; font-weight: 700; margin: 0; color: #fff; }
 #goal-fields { flex: 1; min-height: 0; overflow: auto; }
 #goal-fields > *, #goal-form #row { flex: none; }
 #goal-form .fields { margin: 0; }
+.item-field {
+  display: flex; align-items: center; min-width: 0; text-align: left; padding: 6px 30px 6px 9px; position: relative;
+  background: #141a22; border: 1px solid #3a4452; border-radius: 6px; color: #e7e3da; cursor: pointer;
+}
+.item-field:hover { border-color: #56657a; }
+.item-field:focus-visible { outline: 2px solid #4f8a83; outline-offset: 1px; }
+.item-field > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item-field.empty { color: #8b93a0; }
+.item-field::after {
+  content: ''; position: absolute; right: 11px; top: 50%; width: 7px; height: 7px; border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0; transform: translateY(-70%) rotate(45deg); opacity: .7;
+}
 .search-picker { position: relative; min-width: 0; }
 .search-picker > input { display: block; width: 100%; padding-right: 32px; }
 .search-toggle {

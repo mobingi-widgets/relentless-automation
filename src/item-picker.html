@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'">
+<title>아이템 선택</title>
+<link rel="stylesheet" href="shared/update.css">
+<link rel="stylesheet" href="item-picker.css">
+<script src="item-picker.js" defer></script>
+</head>
+<body>
+<main id="card">
+  <h1>아이템 선택</h1>
+  <input id="search" type="search" placeholder="아이템 이름 검색" autocomplete="off" spellcheck="false" aria-controls="list">
+  <div id="body">
+    <div id="rail" role="tablist" aria-label="유형"></div>
+    <div id="side">
+      <div id="grades" role="group" aria-label="등급"></div>
+      <div id="list" role="listbox" tabindex="-1" aria-label="아이템"></div>
+      <p id="empty" class="muted" hidden>검색 결과가 없습니다.</p>
+    </div>
+  </div>
+  <p id="hint" hidden></p>
+  <div id="row">
+    <span class="grow"></span>
+    <button id="cancel" type="button" class="ghost">취소</button>
+    <button id="choose" type="button" class="primary green" disabled>고르기</button>
+  </div>
+</main>
+</body>
+</html>

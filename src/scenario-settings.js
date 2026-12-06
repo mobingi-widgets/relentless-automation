@@ -7,7 +7,7 @@ const picker = createSearchPicker(document.querySelector('#scenario-picker'), {
 const name = document.querySelector('#name');
 const goals = document.querySelector('#goal-list');
 const target = document.querySelector('#goals');
-const template = document.querySelector('#stockpile');
+const templates = [...document.querySelectorAll('.template')];
 const status = document.querySelector('#status');
 const duplicate = document.querySelector('#duplicate');
 const removeScenario = document.querySelector('#delete');
@@ -21,9 +21,17 @@ function renderOptions() {
   picker.setOptions(current.entries.map((entry) => [entry.id, entry.name || '새 시나리오']), current.selected);
 }
 
-function editGoal(index = null) {
+function editGoal(index = null, type = 'stockpile') {
   const entry = selected();
-  if (entry) api.scenario('open-goal', { index, goal: entry.goals[index] });
+  if (entry) api.scenario('open-goal', { index, goal: entry.goals[index], type });
+}
+
+// scenario-model.js label(): 비축 = a stock to reach, 횟수 수행 = what the run does (user 12-07)
+function goalLabel(goal) {
+  const n = goal.quantity.toLocaleString('ko-KR');
+  const name = items[goal.item]?.label ?? goal.item;
+  if (goal.type !== 'count') return `${name} ${n}개 비축`;
+  return goal.method === 'gather' ? `${name} ${n}개 채집` : `${name} ${n}회 ${goal.method === 'craft' ? '제작' : '가공'}`;
 }
 
 function moveGoal(from, to) {
@@ -56,7 +64,7 @@ function renderGoals() {
     row.dataset.index = String(index);
     const edit = document.createElement('button');
     edit.className = 'edit';
-    edit.textContent = `${items[goal.item].label} ${goal.quantity.toLocaleString('ko-KR')}개 비축`;
+    edit.textContent = goalLabel(goal);
     edit.onclick = () => editGoal(index);
     const move = document.createElement('button');
     move.type = 'button';
@@ -104,7 +112,8 @@ function render() {
   renderOptions();
   const entry = selected();
   name.value = entry?.name ?? '';
-  name.disabled = duplicate.disabled = removeScenario.disabled = template.disabled = !entry;
+  name.disabled = duplicate.disabled = removeScenario.disabled = !entry;
+  for (const template of templates) template.disabled = !entry;
   renderGoals();
   status.textContent = '';
 }
@@ -152,10 +161,14 @@ removeScenario.onclick = () => {
   render();
   status.textContent = '저장하면 목록에서 삭제됩니다.';
 };
-template.ondragstart = (event) => {
-  event.dataTransfer.effectAllowed = 'copy';
-  event.dataTransfer.setData(stockType, 'stockpile');
-};
+for (const template of templates) {
+  template.ondragstart = (event) => {
+    event.dataTransfer.effectAllowed = 'copy';
+    event.dataTransfer.setData(stockType, template.id);
+  };
+  template.ondragend = () => target.classList.remove('drag-over');
+  template.onclick = () => editGoal(null, template.id);
+}
 target.ondragover = (event) => {
   if (draggedGoal != null && event.dataTransfer.types.includes(goalType)) {
     event.preventDefault();
@@ -181,7 +194,6 @@ target.ondragleave = (event) => {
   target.classList.remove('drag-over');
   clearDropRow();
 };
-template.ondragend = () => target.classList.remove('drag-over');
 target.ondrop = (event) => {
   target.classList.remove('drag-over');
   if (draggedGoal != null && event.dataTransfer.getData(goalType) === String(draggedGoal)) {
@@ -194,10 +206,10 @@ target.ondrop = (event) => {
     moveGoal(from, index > from ? index - 1 : index);
     return;
   }
-  if (event.dataTransfer.getData(stockType) !== 'stockpile') return;
+  const type = event.dataTransfer.getData(stockType);
+  if (!templates.some((template) => template.id === type)) return;
   event.preventDefault();
-  editGoal();
+  editGoal(null, type);
 };
-template.onclick = () => editGoal();
 document.querySelector('#cancel').onclick = () => api.scenario('cancel');
 document.querySelector('#save').onclick = () => api.scenario('save', current);

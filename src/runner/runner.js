@@ -8,7 +8,12 @@
 // - the character (bag max weight | class) must stay the one it started with, or it ends
 'use strict';
 
-const { Plan, Action, Counter, PRODUCTS, CRAFT_ITEMS, BRANCH, TANNIN, COLHEN_WAYPOINT, COLHEN_LOG, QUEUE_LIMIT } = require('./stockpile');
+const { Plan, Action, Counter, PRODUCTS, CRAFT_ITEMS, ALTER_RECIPES, BRANCH, TANNIN, COLHEN_WAYPOINT, COLHEN_LOG, QUEUE_LIMIT,
+  productOf } = require('./stockpile');
+const goalTree = require('../goal-tree');
+// any catalog item's 가공 recipe (user 12-07) - src/catalog.json, read when a goal needs it
+let catalogData = null;
+const catalog = () => (catalogData ??= require('../catalog.json'));
 const words = require('./words');
 
 const COST = 5;
@@ -136,12 +141,35 @@ const dialogue = (activity) => {
   return !!(flags.IsDialoguePlaying || flags.IsWaitingForSelection);
 };
 
+// the 가공 recipe of a catalog item: work n of its works (the runner's own recipes.json work first)
+function alterRecipe(recipes, name, index = 0) {
+  const prefer = Object.fromEntries(Object.entries(recipes).filter(([, r]) => r.work).map(([p, r]) => [p, r.work]));
+  const ix = goalTree.index(catalog(), prefer);
+  const work = ix.all.get(name)?.[index] ?? ix.all.get(name)?.[0];
+  if (!work) throw new End(`${name} 가공 레시피를 확인할 수 없습니다.`);
+  const [, per, seconds, facility, inputs] = catalog().alter[work];
+  return { inputs, per_work: per, seconds, facility, ...(work !== name && { work }) };
+}
+
 async function makePlan(api, goals, recipes) {
   recipes = { ...recipes };
-  const names = [...new Set(goals.filter((g) => CRAFT_ITEMS.has(g.item)).map((g) => PRODUCTS[g.item][0]))].sort();
-  for (const name of names) {
+  const known = (name) => Object.hasOwn(recipes, name) || Object.hasOwn(ALTER_RECIPES, name);
+  const crafting = new Map();      // name -> which of its recipes (several share a name: the connector's order)
+  for (const g of goals) {
+    if (CRAFT_ITEMS.has(g.item)) { crafting.set(PRODUCTS[g.item][0], 0); continue; }
+    if (Object.hasOwn(PRODUCTS, g.item)) continue;
+    const [name, options] = productOf(g);
+    if (g.method === 'craft') crafting.set(name, g.recipe ?? 0);
+    if (g.method === 'alter' && (g.recipe || !known(name))) recipes[name] = alterRecipe(recipes, name, g.recipe ?? 0);
+    for (const o of g.options) {
+      if (o.startsWith('c:') && !crafting.has(options[o])) crafting.set(options[o], 0);
+      if (o.startsWith('a:') && !known(options[o])) recipes[options[o]] = alterRecipe(recipes, options[o]);
+    }
+  }
+  for (const [name, index] of [...crafting].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     const data = await api.call('get_craftable_items', name);
-    const recipe = (api.payloadList(data) ?? []).find((row) => row.DisplayName === name);
+    const rows = (api.payloadList(data) ?? []).filter((row) => row.DisplayName === name);
+    const recipe = rows[index] ?? rows[0];
     if (!recipe || !recipe.Ingredients || !recipe.Ingredients.length || !recipe.ProducedPerCraft) throw new End(`${name} 제작 레시피를 확인할 수 없습니다.`);
     const ingredients = new Counter();
     for (const row of recipe.Ingredients) {
@@ -173,6 +201,8 @@ class Runner {
     this.atColhen = false;
     this.lastProgress = null;
     this.lastStock = new Counter();
+    this.tally = new Counter();      // 횟수 수행 goals: what this run made - crafts / works x per_work (user 12-07)
+    this.baseline = new Map();       // 횟수 수행 gather goals: the count held when the run first looked
     this.initialWings = null;
     this.outstanding = null;      // a gather still running when its loop ended (Python's executor waits for it)
   }
@@ -257,10 +287,22 @@ class Runner {
       }
     }
     const works = await this.rows('get_altering_works');
-    this.lastStock = stock;
+    this.lastStock = new Counter(stock);
+    this.counting(stock, usable);
     const progress = this.plan.progress(stock);
     if (progress !== this.lastProgress) { this.lastProgress = progress; this.emit('progress', '', { percent: progress }); }
     return [stock, usable, works];
+  }
+
+  // a 횟수 수행 goal's product reads as what this run has done, not the stock: crafts and works from the calls' answers
+  // (equipment is not in get_items), items gathered as the rise over the count held when the run first looked
+  counting(stock, usable) {
+    for (const [name, method] of this.plan.counted) {
+      if (method === 'gather' && !this.baseline.has(name)) this.baseline.set(name, stock.get(name));
+      const done = method === 'gather' ? Math.max(0, stock.get(name) - this.baseline.get(name)) : this.tally.get(name);
+      stock.set(name, done);
+      usable.set(name, done);
+    }
   }
 
   async available(command, field, name) {
@@ -468,9 +510,14 @@ class Runner {
       this.craftLimits[action.name] = ceiling;
       return;
     }
+    // a counted craft: the call's own count (overweight still made them all - CLAUDE.md 2026-11-29); blocked counts none
+    if (this.plan.counted.has(action.name) && (result.result === 'completed' || result.error === 'overweight')) {
+      this.tally.add(action.name, (Number.isInteger(result.craftCount) ? result.craftCount : count) * this.plan.recipes[action.name].per_work);
+    }
     await this.inspect(result, action);
     if (result.error === 'blocked' || this.stop.isSet()) return;
     if (result.result !== 'completed') throw new End(`${action.name} 제작 결과를 확인할 수 없습니다.`);
+    if (this.plan.counted.has(action.name)) return;
     if ((await this.snapshot())[0].get(action.name) <= before && !await this.stop.wait(this.poll)) {
       if ((await this.snapshot())[0].get(action.name) <= before) throw new End(`${action.name} 제작 후 재고 증가를 확인할 수 없습니다.`);
     }
@@ -734,6 +781,9 @@ class Runner {
       if (action.kind === 'alter' && result.error === 'queue_full') { await this.queueFull(action, result); return undefined; }
       await this.inspect(result, action);
       const product = this.plan.names[action.name];
+      if (action.kind === 'alter' && result.result === 'started' && this.plan.counted.has(product)) {
+        this.tally.add(product, this.plan.recipes[product].per_work);
+      }
       if (state.filling !== true && product) state.filling = this.plan.recipes[product].facility;
     }
     return undefined;

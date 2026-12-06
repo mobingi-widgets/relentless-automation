@@ -5,10 +5,16 @@ const path = require('node:path');
 const cardwin = require('./shared/cardwin');
 const placeLib = require('./shared/place');
 const model = require('./scenario-model');
+// every item the connector lists, with type · grade · recipes (src/catalog.json, user 12-07) - read when first needed
+let catalogData = null;
+const catalog = () => (catalogData ??= require('./catalog.json'));
+// the 가공 work the runner's own recipes use where a product has two (runner/recipes.json: 철괴 = 철괴(철 광석))
+const preferred = () => Object.fromEntries(Object.entries(require('./runner/recipes.json'))
+  .filter(([, recipe]) => recipe.work).map(([product, recipe]) => [product, recipe.work]));
 const RUN_BUDGET = { initial: 1000, max: 10000, step: 5 };
 
 function create({ overlay, gameRect, webPreferences, scale, read, save, start }) {
-  let editor, goal, confirm, goalIndex, runGoals;
+  let editor, goal, confirm, picker, goalIndex, runGoals;
   const send = (win, type, payload) => win?.webContents.send('widget-state', { type, ...payload });
   const layouts = new WeakMap();
 
@@ -81,7 +87,18 @@ function create({ overlay, gameRect, webPreferences, scale, read, save, start })
     }
     goalIndex = index;
     goal = openCard({ title: '목표 설정', file: 'scenario-goal.html', parent: editor, width: 440, height: 426,
-      payload: { items: model.ITEMS, goal: existing }, closed: () => { goal = null; } });
+      payload: { items: model.ITEMS, goal: existing, goalType: existing?.type ?? (input?.type === model.COUNT ? model.COUNT : model.STOCK),
+        catalog: { ...catalog(), prefer: preferred() } }, closed: () => { goal = null; if (picker) picker.close(); } });
+  }
+
+  // 아이템 선택 (user 12-07): a card over the goal card, as the goal card over the settings
+  function openPicker(input) {
+    if (picker) { picker.focus(); return; }
+    const mode = input?.mode === model.COUNT ? 'count' : 'stockpile';
+    const selected = typeof input?.selected === 'string' ? input.selected : null;
+    const { items, grades } = catalog();
+    picker = openCard({ title: '아이템 선택', file: 'item-picker.html', parent: goal, width: 500, height: 520,
+      payload: { items, grades, mode, selected }, closed: () => { picker = null; } });
   }
 
   ipcMain.on('scenario-settings', (event, action, input) => {
@@ -94,8 +111,18 @@ function create({ overlay, gameRect, webPreferences, scale, read, save, start })
       }
       return;
     }
+    if (picker && event.sender === picker.webContents) {
+      if (action === 'cancel') picker.close();
+      if (action === 'pick-item' && typeof input?.name === 'string' && catalog().items.some((row) => row[0] === input.name)) {
+        send(goal, 'scenario-picked', { name: input.name });
+        picker.close();
+      }
+      return;
+    }
     if (goal && event.sender === goal.webContents) {
+      if (picker) return;
       if (action === 'cancel') goal.close();
+      if (action === 'open-picker') openPicker(input);
       if (action === 'save-goal') {
         try {
           const value = model.goal(input.goal);
@@ -114,8 +141,8 @@ function create({ overlay, gameRect, webPreferences, scale, read, save, start })
     }
   });
 
-  const windows = () => [editor, goal, confirm].filter((window) => window?.isVisible());
-  return { open, openRun, isOpen: () => windows().length > 0, window: () => editor, goalWindow: () => goal, place() {
+  const windows = () => [editor, goal, picker, confirm].filter((window) => window?.isVisible());
+  return { open, openRun, isOpen: () => windows().length > 0, window: () => editor, goalWindow: () => goal, pickerWindow: () => picker, place() {
     for (const window of windows()) layouts.get(window)();
   }, keepTop() {
     for (const window of windows()) window.moveTop();

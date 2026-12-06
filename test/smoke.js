@@ -444,42 +444,63 @@ async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip
   assert.ok(zoomIs(editor.window(), 1.1) && zoomIs(goal, 1.1));
   setScale(100);
   const goalPage = (js) => goal.webContents.executeJavaScript(js);
-  await until(() => goalPage("document.querySelector('#item').value === '강철괴'"), 'searchable goal selector initialized');
-  await goalPage(`(() => {
-    const item = document.querySelector('#item');
-    item.focus();
-    item.value = '상급';
-    item.dispatchEvent(new Event('input', { bubbles: true }));
-  })()`);
-  assert.deepEqual(await goalPage("Array.from(document.querySelectorAll('#item-results [role=option]'), row => row.textContent)"),
-    ['상급 가죽', '상급 목재', '상급 옷감']);
-  await capture(goal, 'scenario-goal-item-search');
-  goal.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Down' });
-  goal.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
-  await until(() => goalPage("document.querySelector('#item').value === '상급 목재' && document.querySelector('#item-popup').hidden"),
-    'arrow and Enter choose a filtered item');
-  await goalPage(`(() => {
-    const item = document.querySelector('#item');
-    item.value = '없는 품목';
-    item.dispatchEvent(new Event('input', { bubbles: true }));
-  })()`);
-  assert.deepEqual(await goalPage("[document.querySelector('#item-empty').hidden, document.querySelector('#item').checkValidity()]"), [false, false]);
-  goal.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
-  await until(() => goalPage("document.querySelector('#item').value === '상급 목재' && document.querySelector('#item-popup').hidden"),
-    'Escape restores the selection and keeps the modal open');
-  await goalPage(`(() => {
-    const item = document.querySelector('#item');
-    item.value = '합금 강괴';
-    item.dispatchEvent(new Event('input', { bubbles: true }));
-  })()`);
-  assert.deepEqual(await goalPage("Array.from(document.querySelectorAll('#item-results [role=option]'), row => row.textContent)"), ['합금강괴']);
-  const selectGoalItem = (id) => goalPage(`(() => {
-    const item = document.querySelector('#item');
-    if (!item.validity.valid) item.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    document.querySelector('#item-toggle').click();
-    document.querySelector('#item-result-${id}').click();
-    return [...document.querySelectorAll('#options input[type=checkbox]')].map((input) => input.value);
-  })()`);
+  // 아이템 선택 (user 12-07): the item button opens the modal over the goal card; the pick comes back to the goal card
+  const itemName = () => goalPage("document.querySelector('#item-name').textContent");
+  await until(async () => await itemName() === '강철괴', 'goal item initialized');
+  const openPicker = async () => {
+    await goalPage("document.querySelector('#item').click()");
+    const picker = await until(() => editor.pickerWindow()?.isVisible() && editor.pickerWindow(), 'item picker over the goal card');
+    const page = (js) => picker.webContents.executeJavaScript(js);
+    await until(() => page("document.querySelectorAll('#list .opt').length > 0"), 'item picker list');
+    return [picker, page];
+  };
+  const search = (page, text) => page(`(() => { const s = document.querySelector('#search');
+    s.value = ${JSON.stringify(text)}; s.dispatchEvent(new Event('input', { bubbles: true }));
+    return [...document.querySelectorAll('#list .opt .n')].map((n) => n.textContent); })()`);
+  const pickItem = async (name) => {
+    const [, page] = await openPicker();
+    await search(page, name);
+    await page(`(() => { const row = [...document.querySelectorAll('#list .opt')].find((r) => r.querySelector('.n').textContent === ${JSON.stringify(name)});
+      row.click(); document.querySelector('#choose').click(); })()`);
+    await until(() => !editor.pickerWindow(), 'picker closed after a pick');
+    await until(async () => await itemName() === name, `goal item is ${name}`);
+  };
+  {
+    const [picker, page] = await openPicker();
+    assertCentered(picker, cardOf(goal));
+    assert.equal(picker.getParentWindow(), goal);
+    assert.equal(await page("document.querySelector('[role=tab][aria-selected=true]').firstChild.textContent"), '가공');
+    assert.equal(await page("document.querySelector('[role=option][aria-selected=true] .n').textContent"), '강철괴');
+    const found = await search(page, '상급');
+    for (const name of ['상급 가죽', '상급 목재', '상급 옷감']) assert.ok(found.includes(name), name);
+    await capture(picker, 'item-picker');
+    // equipment in a 비축 goal: dimmed with ⓘ, the hint line, 고르기 off (user 12-07)
+    await search(page, '크레센트 엣지소드S');
+    assert.deepEqual(await page(`(() => { const row = document.querySelector('#list .opt');
+      row.click();
+      return [row.classList.contains('off'), !!row.querySelector('.info'), document.querySelector('#hint').hidden,
+        document.querySelector('#hint').textContent, document.querySelector('#choose').disabled]; })()`),
+      [true, true, false, 'ⓘ 장비는 개수를 셀 수 없어 비축 목표로 고를 수 없습니다 · 횟수 수행 목표를 사용해 주세요', true]);
+    await capture(picker, 'item-picker-equipment');
+    // arrows and Enter pick; Escape clears the search first, then closes
+    await search(page, '합금');
+    picker.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
+    await until(() => !editor.pickerWindow(), 'Enter picks');
+    await until(async () => await itemName() === '합금강괴', 'Enter picked 합금강괴');
+    const [, again] = await openPicker();
+    await search(again, '없는 품목');
+    assert.equal(await again("document.querySelector('#empty').hidden"), false);
+    editor.pickerWindow().webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    await until(() => again("document.querySelector('#search').value === ''"), 'Escape clears the search');
+    editor.pickerWindow().webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    await until(() => !editor.pickerWindow(), 'the second Escape closes the picker');
+    assert.equal(await itemName(), '합금강괴');
+    assert.ok(goal.isVisible());
+  }
+  const selectGoalItem = async (id) => {
+    await pickItem(ITEMS[id].label);
+    return goalPage("[...document.querySelectorAll('#options input[type=checkbox]')].map((input) => input.value)");
+  };
   assert.deepEqual(await selectGoalItem('campfire-kit'), ['branch', 'log-plus', 'stone']);
   assert.deepEqual(await selectGoalItem('grenade-part'), ['gear-part', 'mana-herb']);
   assert.deepEqual(await goalPage(`(() => {

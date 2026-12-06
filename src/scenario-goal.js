@@ -1,16 +1,28 @@
 'use strict';
 
+// the goal window: 아이템 비축 (stockpile) or 횟수 수행 (count, user 12-07). The item comes from the 아이템 선택 modal
+// (item-picker.html, opened by the main process over this window); the legacy items keep their own options
+// (gather modes, notes), any other catalog item gets its recipe tree from goal-tree.js.
 const api = window.widget;
-const item = document.querySelector('#item');
-const qty = document.querySelector('#quantity');
-const options = document.querySelector('#options');
-const status = document.querySelector('#status');
-const note = document.querySelector('#material-note');
-let items, selectedItem;
-const picker = createSearchPicker(document.querySelector('#item-picker'), {
-  invalidMessage: '검색 결과에서 아이템 유형을 선택하세요.',
-  onSelect: (id) => { selectedItem = id; renderOptions(); },
-});
+const $ = (s) => document.querySelector(s);
+const itemButton = $('#item');
+const itemName = $('#item-name');
+const method = $('#method');
+const recipe = $('#recipe');
+const qty = $('#quantity');
+const qtyLabel = $('#quantity-label');
+const options = $('#options');
+const status = $('#status');
+const note = $('#material-note');
+const METHOD_WORD = { craft: '제작', alter: '가공', gather: '채집' };
+const METHOD_KEY = { c: 'craft', a: 'alter', g: 'gather' };
+let items, catalog, ix, type = 'stockpile';
+let current = null; // { legacy: id } | { name, method, recipe }
+let generic = [];   // goalTree.options of the current generic item
+
+const legacyByName = () => new Map(Object.entries(items).map(([id, { label }]) => [label, id]));
+const catalogRow = (name) => catalog?.items.find((row) => row[0] === name);
+const methodsOf = (name) => [...(catalogRow(name)?.[1] ?? '')].map((m) => METHOD_KEY[m]).filter(Boolean);
 
 function refreshDependencies() {
   const fields = [...options.querySelectorAll('input[type=checkbox]')];
@@ -24,13 +36,8 @@ function refreshDependencies() {
   }
 }
 
-function renderOptions(checked = [], gatherModes = {}) {
-  const selected = items[selectedItem];
-  note.textContent = selected.note ?? (selected.craft ? '목표 수량에 필요한 재료를 모두 모은 뒤 제작합니다.'
-    : '보유 재료를 먼저 쓰고, 선택한 부족분만 채집·가공합니다.');
-  if (selected.stockOnly) note.textContent += ` ${selected.stockOnly}는 보유 재고를 사용합니다.`;
-  const depths = new Map();
-  options.replaceChildren(...selected.options.flatMap(({ id, label, parent, material, modes, disabled = false }) => {
+function checkboxRows(list, checked, depths, gatherModes = {}) {
+  return list.flatMap(({ id, label, parent, material, modes, disabled = false }) => {
     const row = document.createElement('label');
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
@@ -60,32 +67,107 @@ function renderOptions(checked = [], gatherModes = {}) {
       return choice;
     }));
     return [row, group];
-  }));
+  });
+}
+
+function showSelect(select, label, choices, value) {
+  const show = choices.length > 1;
+  select.hidden = label.hidden = !show;
+  select.replaceChildren(...choices.map(([v, text]) => new Option(text, v, false, String(v) === String(value))));
+}
+
+function render(checked = [], gatherModes = {}) {
+  const materials = $('#materials');
+  if (current?.legacy) {
+    const selected = items[current.legacy];
+    itemName.textContent = selected.label;
+    showSelect(method, $('#method-label'), [], null);
+    showSelect(recipe, $('#recipe-label'), [], null);
+    note.textContent = selected.note ?? (selected.craft ? '목표 수량에 필요한 재료를 모두 모은 뒤 제작합니다.'
+      : '보유 재료를 먼저 쓰고, 선택한 부족분만 채집·가공합니다.');
+    if (selected.stockOnly) note.textContent += ` ${selected.stockOnly}는 보유 재고를 사용합니다.`;
+    qtyLabel.textContent = '목표 수량';
+    materials.hidden = false;
+    options.replaceChildren(...checkboxRows(selected.options, checked, new Map(), gatherModes));
+    refreshDependencies();
+    return;
+  }
+  if (!current) {
+    itemName.textContent = '아이템 고르기';
+    itemButton.classList.add('empty');
+    materials.hidden = true;
+    note.textContent = '';
+    return;
+  }
+  itemButton.classList.remove('empty');
+  itemName.textContent = current.name;
+  const ways = methodsOf(current.name).filter((m) => type === 'count' || m !== 'gather' || methodsOf(current.name).length === 1);
+  showSelect(method, $('#method-label'), ways.map((m) => [m, METHOD_WORD[m]]), current.method);
+  const recipes = window.goalTree.recipesOf(ix, current.name, current.method);
+  showSelect(recipe, $('#recipe-label'), recipes.map((r, i) => [i, `${i + 1} · ${Object.entries(r.inputs).map(([m, n]) => `${m} ${n}`).join(', ')}`]), current.recipe ?? 0);
+  qtyLabel.textContent = type === 'count' ? `${METHOD_WORD[current.method]} ${current.method === 'gather' ? '개수' : '횟수'}` : '목표 수량';
+  generic = current.method === 'gather' ? [] : window.goalTree.options(ix, current.name, current.method, current.recipe ?? 0);
+  materials.hidden = !generic.length;
+  options.replaceChildren(...checkboxRows(generic, checked, new Map()));
+  note.textContent = type === 'count'
+    ? { craft: '정한 횟수만큼 제작하면 끝납니다.', alter: '정한 횟수만큼 가공을 맡기면 끝납니다.', gather: '정한 개수만큼 채집하면 끝납니다.' }[current.method]
+      + (generic.length ? ' 보유 재료를 먼저 쓰고, 선택한 부족분만 채집·가공합니다.' : '')
+    : current.method === 'gather' ? '부족한 만큼 채집합니다.' : '보유 재료를 먼저 쓰고, 선택한 부족분만 채집·가공합니다.';
   refreshDependencies();
+}
+
+function choose(name, saved = null) {
+  const legacy = type === 'stockpile' ? legacyByName().get(name) ?? (items[name] ? name : null) : null;
+  if (legacy) { current = { legacy }; render(saved?.options, saved?.gatherModes); return; }
+  const ways = methodsOf(name);
+  if (!ways.length) { status.textContent = '이 아이템은 고를 수 없습니다.'; return; }
+  const want = saved?.method && ways.includes(saved.method) ? saved.method : ways[0];
+  current = { name, method: want, recipe: saved?.recipe ?? 0 };
+  status.textContent = '';
+  render(saved?.options);
 }
 
 api.onFeed((message) => {
   if (message.type === 'scenario-init') {
     items = message.items;
-    selectedItem = message.goal?.item ?? Object.keys(items)[0];
-    picker.setOptions(Object.entries(items).map(([id, { label }]) => [id, label]), selectedItem);
+    catalog = message.catalog;
+    ix = catalog && window.goalTree.index(catalog);
+    type = message.goalType === 'count' ? 'count' : 'stockpile';
+    document.body.dataset.type = type;
+    $('#title').textContent = type === 'count' ? '목표 설정 · 횟수 수행' : '목표 설정 · 아이템 비축';
+    $('#basis').hidden = type === 'count';
     if (message.goal) qty.value = message.goal.quantity;
-    renderOptions(message.goal?.options, message.goal?.gatherModes);
+    const g = message.goal;
+    if (g) choose(g.item in (items ?? {}) && type === 'stockpile' ? items[g.item].label : g.item, g);
+    else if (type === 'stockpile') choose(items[Object.keys(items)[0]].label);
+    else { current = null; render(); }
   }
+  if (message.type === 'scenario-picked') { choose(message.name); qty.focus(); }
   if (message.type === 'scenario-error') status.textContent = message.message;
 });
+const openPicker = () => api.scenario('open-picker', { mode: type, selected: current?.legacy ? items[current.legacy].label : current?.name ?? null });
+itemButton.onclick = openPicker;
+method.onchange = () => { current.method = method.value; current.recipe = 0; render(); };
+recipe.onchange = () => { current.recipe = Number(recipe.value); render(); };
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
   event.preventDefault();
-  if (!picker.cancelSearch()) api.scenario('cancel');
+  api.scenario('cancel');
 });
 options.onchange = refreshDependencies;
-document.querySelector('#cancel').onclick = () => api.scenario('cancel');
-document.querySelector('#goal-form').onsubmit = (event) => {
+$('#cancel').onclick = () => api.scenario('cancel');
+$('#goal-form').onsubmit = (event) => {
   event.preventDefault();
-  if (!selectedItem || !item.reportValidity()) return;
-  api.scenario('save-goal', { goal: { type: 'stockpile', item: selectedItem, quantity: qty.valueAsNumber,
-    options: [...options.querySelectorAll('input[type=checkbox]:checked:not(:disabled)')].map((field) => field.value),
-    gatherModes: Object.fromEntries([...options.querySelectorAll('[data-material]:not([hidden]) input:checked')]
-      .map((field) => [field.name, field.value])) } });
+  if (!current) { status.textContent = '아이템을 골라 주세요.'; itemButton.focus(); return; }
+  const ids = [...options.querySelectorAll('input[type=checkbox]:checked:not(:disabled)')].map((field) => field.value);
+  if (current.legacy) {
+    api.scenario('save-goal', { goal: { type: 'stockpile', item: current.legacy, quantity: qty.valueAsNumber, options: ids,
+      gatherModes: Object.fromEntries([...options.querySelectorAll('[data-material]:not([hidden]) input:checked')]
+        .map((field) => [field.name, field.value])) } });
+    return;
+  }
+  const goal = { type, item: current.name, method: current.method, quantity: qty.valueAsNumber,
+    options: window.goalTree.chosen(generic, ids) };
+  if (window.goalTree.recipesOf(ix, current.name, current.method).length > 1) goal.recipe = current.recipe ?? 0;
+  api.scenario('save-goal', { goal });
 };

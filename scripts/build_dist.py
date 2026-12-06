@@ -154,6 +154,7 @@ def build_app(build):
         "package.json", "src/main.js", "src/gamewin.ps1", "src/index.html", "src/notice.html", "assets/icon.png", "assets/tray.png",
         "src/scenario-process.js", "src/runner/runner.js", "src/runner/stockpile.js", "src/runner/connector.js", "src/shared/findcli.js",
         "src/runner/worker.js", "src/runner/recipes.json", "src/scenario.html", "src/scenario-settings.html", "src/tip.html",
+        "src/catalog.json", "src/goal-tree.js", "src/item-picker.html", "src/item-picker.js", "src/scenario-goal.html",
         "src/shared/updater.js", "src/shared/blake2b.js", "src/shared/apply-update.ps1", "src/shared/toast-ui.js",
         "src/shared/notice.css", "src/shared/notice.js", "src/shared/agent.js", "src/shared/mobingi-agent.ps1", "src/shared/mobingi-agent.cmd")]
     for need in need:

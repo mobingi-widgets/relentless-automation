@@ -73,7 +73,47 @@ function defaults() {
   ] };
 }
 
+// Any other item the connector can make or gather (user 12-07): goal.item = its name, method = how the goal makes it
+// (craft / alter / gather), options = the materials to source when short, "c:<name>" craft · "a:<name>" 가공 ·
+// "g:<name>" gather (the goal window builds them from the catalog's recipe tree; the plan checks them again),
+// recipe = which of a name's crafting recipes (several share a name - the connector's order). 횟수 수행 (COUNT) goals
+// count what the run itself does: crafts made, 가공 works registered, items gathered - no stock reading, so they work for
+// equipment too (the stock read cannot see equipment).
+const COUNT = 'count';
+const METHODS = ['craft', 'alter', 'gather'];
+const OPTION = /^[cag]:\S/u;
+const MAX_NAME = 60;
+// eslint-disable-next-line no-control-regex
+const isName = (name) => typeof name === 'string' && name.length <= MAX_NAME && !!name.trim() && name === name.trim() && !/[\u0000-\u001f]/u.test(name);
+
+// name -> [methods, equip] of src/catalog.json, read when first needed
+let known = null;
+const catalogRow = (name) => (known ??= new Map(require('./catalog.json').items.map((row) => [row[0], [row[1], row[4]]]))).get(name);
+
+function anyItem(input) {
+  if (![STOCK, COUNT].includes(input?.type) || !isName(input.item) || Object.hasOwn(ITEMS, input.item) || !METHODS.includes(input.method) ||
+      !Number.isSafeInteger(input.quantity) || input.quantity < 1 || !Array.isArray(input.options)) {
+    throw new Error(input?.type === COUNT ? '품목과 1 이상의 횟수를 입력하세요.' : '품목과 1 이상의 목표 수량을 입력하세요.');
+  }
+  const row = catalogRow(input.item);
+  if (!row || !row[0].includes(input.method[0])) throw new Error(`${input.item}: 이 방식으로 만들 수 없는 아이템입니다.`);
+  if (input.type === STOCK && row[1]) throw new Error('장비는 개수를 셀 수 없어 비축 목표로 고를 수 없습니다.');
+  const options = [...new Set(input.options.filter((o) => typeof o === 'string' && OPTION.test(o) && isName(o.slice(2))))];
+  const recipe = Number.isSafeInteger(input.recipe) && input.recipe > 0 && input.recipe < 100 ? input.recipe : 0;
+  return { type: input.type, item: input.item, method: input.method, quantity: input.quantity, options,
+    ...(recipe && { recipe }), ...(input.enabled === false && { enabled: false }) };
+}
+
+// the goal list's line (and the agent channel's label)
+function label(goal) {
+  const n = goal.quantity.toLocaleString('ko-KR');
+  const name = ITEMS[goal.item]?.label ?? goal.item;
+  if (goal.type !== COUNT) return `${name} ${n}개 비축`;
+  return goal.method === 'gather' ? `${name} ${n}개 채집` : `${name} ${n}회 ${goal.method === 'craft' ? '제작' : '가공'}`;
+}
+
 function goal(input) {
+  if (input?.type === COUNT || (input?.type === STOCK && !Object.hasOwn(ITEMS, input?.item ?? ''))) return anyItem(input);
   if (input?.type !== STOCK || !Object.hasOwn(ITEMS, input.item) ||
       !Number.isSafeInteger(input.quantity) || input.quantity < 1 || !Array.isArray(input.options)) {
     throw new Error('품목과 1 이상의 목표 수량을 입력하세요.');
@@ -110,4 +150,4 @@ function validate(input) {
 
 const activeGoals = (entry) => entry?.goals.filter((goal) => goal.enabled !== false) ?? [];
 
-module.exports = { STOCK, ITEMS, defaults, goal, validate, activeGoals };
+module.exports = { STOCK, COUNT, METHODS, ITEMS, defaults, goal, label, validate, activeGoals };
