@@ -454,7 +454,7 @@ async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip
     await until(() => page("document.querySelectorAll('#list .opt').length > 0"), 'item picker list');
     return [picker, page];
   };
-  const search = (page, text) => page(`(() => { document.querySelector('[role=tab]').click(); const s = document.querySelector('#search');
+  const search = (page, text) => page(`(() => { const s = document.querySelector('#search');
     s.value = ${JSON.stringify(text)}; s.dispatchEvent(new Event('input', { bubbles: true }));
     return [...document.querySelectorAll('#list .opt .n')].map((n) => n.textContent); })()`);
   const pickItem = async (name) => {
@@ -472,6 +472,9 @@ async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip
     assert.equal(await page("document.querySelector('[role=tab][aria-selected=true]').firstChild.textContent"), '가공');
     assert.equal(await page("document.querySelector('[role=option][aria-selected=true] .n').textContent"), '강철괴');
     const found = await search(page, '상급');
+    // typing goes to 전체; the type counts are the search's (user 12-07)
+    assert.equal(await page("document.querySelector('[role=tab][aria-selected=true]').firstChild.textContent"), '전체');
+    assert.equal(await page("Number(document.querySelector('[role=tab] span').textContent.replace(/,/g, ''))"), found.length);
     for (const name of ['상급 가죽', '상급 목재', '상급 옷감']) assert.ok(found.includes(name), name);
     await capture(picker, 'item-picker');
     // equipment in a 비축 goal: dimmed with ⓘ, the hint line, 고르기 off (user 12-07)
