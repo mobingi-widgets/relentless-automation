@@ -109,12 +109,18 @@ class Plan {
     this.auto = new Map();
     this.gathered = new Set();      // gather goals: no recipe, the target itself is gathered
     this.counted = new Map();       // 횟수 수행 goals: name -> method; the runner's tally stands in for the stock
+    this.per = new Map();           // 횟수 수행 goals: name -> units of one count (per_work for crafts and works, 1 gathered)
+    this.earlier = new Map();       // 횟수 수행 goals: name -> what the runs before did, in units
     for (const goal of this.goals) {
       const [name, options] = productOf(goal);
       // a count goal is in units of the product: crafts / works x per_work, items gathered
       const per = goal.type === 'count' && goal.method !== 'gather' ? R[name]?.per_work ?? 1 : 1;
       this.targets.set(name, Math.max(this.targets.get(name) ?? 0, goal.quantity * per));
-      if (goal.type === 'count') this.counted.set(name, goal.method);
+      if (goal.type === 'count') {
+        this.counted.set(name, goal.method);
+        this.per.set(name, per);
+        this.earlier.set(name, Math.max(this.earlier.get(name) ?? 0, (goal.done ?? 0) * per));
+      }
       for (const o of goal.options) {
         if (gathers(o)) continue;
         this.products.add(options[o]);
@@ -473,6 +479,14 @@ class Plan {
     return null;
   }
 
+  // a 횟수 수행 goal's line: (done/goal회) for crafts and works, (done/goal개) gathered (user 12-07)
+  countLine(name, stock, label) {
+    const per = this.per.get(name);
+    const n = (value) => value.toLocaleString('en-US');
+    const unit = this.counted.get(name) === 'gather' ? '개' : '회';
+    return `${name} (${n(Math.floor(stock.get(name) / per))}/${n(this.targets.get(name) / per)}${unit}) ${label}`;
+  }
+
   // The tooltip's path from a goal down to what runs now (user 12-05): a goal line says (held/goal), a material on the
   // way (held/needed - the second number moves when the plan does), a gather (usable now/this gather's aim), the line
   // that runs now its amount this time - a craft call in flight (made: what it has made so far) says (made/amount).
@@ -519,10 +533,13 @@ class Plan {
     for (const name of path.slice(0, -1)) {
       const recipe = this.recipes[name];
       const kind = this.crafts.has(name) ? '제작' : recipe ? '가공' : '확보';
-      if (this.targets.has(name)) labels.push(pair(name, stock.get(name), this.targets.get(name), kind));
+      if (this.counted.has(name)) labels.push(this.countLine(name, stock, kind));
+      else if (this.targets.has(name)) labels.push(pair(name, stock.get(name), this.targets.get(name), kind));
       else if (recipe) labels.push(pair(name, usable.get(name), total.get(name), kind));
       else labels.push(pair(name, usable.get(name), powder && usable.get(name) + powder, kind));      // 타닌 가루 for 나뭇가지
     }
+    // a 횟수 수행 goal's own call: its n/N (equipment is not in get_items - no made/amount)
+    if (this.counted.has(material) && !action.byproduct && ['craft', 'alter', 'gather'].includes(action.kind)) return [...labels, this.countLine(material, stock, terminal)];
     if (action.kind === 'gather') {
       const short = shortage.get(action.name) ?? 0;
       const aim = action.count || (short && usable.get(action.name) + short);

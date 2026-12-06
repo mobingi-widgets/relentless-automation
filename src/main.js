@@ -203,6 +203,7 @@ function onScenarioStatus(info) {
     sampleWorkTip(cursor());
   }
   if (info.state === 'work') return;
+  if (info.state === 'count') { keepCounts(info.counts); return; }
   // the tooltip's extra line ("가방 무게 91% · 채집 쉼") - not logged
   if (info.state === 'note') { workNote = typeof info.text === 'string' ? info.text : ''; return; }
   // a retry that clears by itself (info.quiet, runner.js SELF_CLEARING) is the app's own decision: info, no toast (user 12-02)
@@ -237,6 +238,24 @@ function onScenarioStatus(info) {
     next: Number.isFinite(info.next) ? info.next : null, tries: info.retry ?? null } : null;
   publishActivity();
   if (blocked && !info.quiet && !(info.kind === 'retry' && info.retry > 1) && !info.again) notify({ text: info.text, level: 'action', log: entry?.id });
+}
+
+// 횟수 수행 (user 12-07): what the run has done so far, kept in the running scenario's count goals - a stopped run goes
+// on from there; the goal applied anew from the goal window starts from 0 (it has no done)
+function keepCounts(counts) {
+  const id = runInfo?.scenario.id;
+  if (!id || !Array.isArray(counts)) return;
+  let changed = false;
+  const entries = scenarios.entries.map((entry) => (entry.id !== id ? entry : { ...entry, goals: entry.goals.map((goal) => {
+    const said = goal.type === scenarioModel.COUNT && goal.enabled !== false && counts.find((c) => c.item === goal.item && c.method === goal.method);
+    if (!said || !Number.isSafeInteger(said.done)) return goal;
+    const done = Math.min(goal.quantity, Math.max(0, said.done));
+    if ((goal.done ?? 0) === done) return goal;
+    changed = true;
+    const { done: _, ...rest } = goal;
+    return done ? { ...rest, done } : rest;
+  }) }));
+  if (changed) { scenarios = { ...scenarios, entries }; saveCfg({ scenarios }); }      // not saveScenarios: the run goes on
 }
 
 // a run from the 실행 확인 dialog (by null) or the agent channel (by = the agent's name): the same start, and an agent's

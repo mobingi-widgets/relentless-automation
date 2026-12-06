@@ -20,6 +20,7 @@ const COST = 5;
 const MAX_BUDGET = 10000;
 const MAX_CRAFT_REQUEST = 2147483647;
 const DONE = '비축 목표를 달성했습니다.';
+const DONE_COUNT = '목표를 달성했습니다.';      // a run of 횟수 수행 goals only (user 12-07)
 
 // code: 'limit' = the wing limit or balance was reached (main.js: a 중단 alert, sent once); detail: the game's own
 // words for the app log only (words.js - the message itself is always Korean)
@@ -201,7 +202,8 @@ class Runner {
     this.atColhen = false;
     this.lastProgress = null;
     this.lastStock = new Counter();
-    this.tally = new Counter();      // 횟수 수행 goals: what this run made - crafts / works x per_work (user 12-07)
+    this.tally = new Counter(plan.earlier);      // 횟수 수행 goals: crafts / works x per_work, the runs before included (user 12-07)
+    this.told = new Map();           // 횟수 수행 goals: the done last said to the app (count)
     this.baseline = new Map();       // 횟수 수행 gather goals: the count held when the run first looked
     this.initialWings = null;
     this.outstanding = null;      // a gather still running when its loop ended (Python's executor waits for it)
@@ -299,10 +301,22 @@ class Runner {
   counting(stock, usable) {
     for (const [name, method] of this.plan.counted) {
       if (method === 'gather' && !this.baseline.has(name)) this.baseline.set(name, stock.get(name));
-      const done = method === 'gather' ? Math.max(0, stock.get(name) - this.baseline.get(name)) : this.tally.get(name);
+      const done = method === 'gather' ? this.tally.get(name) + Math.max(0, stock.get(name) - this.baseline.get(name)) : this.tally.get(name);
       stock.set(name, done);
       usable.set(name, done);
     }
+    this.tellCounts(stock);
+  }
+
+  // the app keeps each 횟수 수행 goal's done in the scenario (main.js 'count'): a stopped run goes on from there
+  tellCounts(stock = null) {
+    const counts = [];
+    for (const [name, method] of this.plan.counted) {
+      const units = stock ? stock.get(name) : this.tally.get(name);
+      const done = Math.floor(units / this.plan.per.get(name));
+      if (this.told.get(name) !== done) { this.told.set(name, done); counts.push({ item: name, method, done }); }
+    }
+    if (counts.length) this.emit('count', '', { counts });
   }
 
   async available(command, field, name) {
@@ -513,6 +527,7 @@ class Runner {
     // a counted craft: the call's own count (overweight still made them all - CLAUDE.md 2026-11-29); blocked counts none
     if (this.plan.counted.has(action.name) && (result.result === 'completed' || result.error === 'overweight')) {
       this.tally.add(action.name, (Number.isInteger(result.craftCount) ? result.craftCount : count) * this.plan.recipes[action.name].per_work);
+      this.tellCounts();
     }
     await this.inspect(result, action);
     if (result.error === 'blocked' || this.stop.isSet()) return;
@@ -747,7 +762,7 @@ class Runner {
       `${name} · 대기열 가득 · 가장 빠른 완료 ${Math.max(1, Math.ceil((until - Date.now()) / 60000))}분 뒤`);
     this.note([heavy ? `가방 무게 ${Math.floor(this.weight)}% · 채집 쉼` : '', ...waits].filter(Boolean).join('\n'));
     const action = await this.choose(state.filling, snapshot, false, heavy);
-    if (action.kind === 'done') return DONE;
+    if (action.kind === 'done') return this.plan.goals.every((g) => g.type === 'count') ? DONE_COUNT : DONE;
     // heavy with nothing to make and nothing in the queues: only the user can go on (user 12-01 b)
     if (action.kind === 'stalled' && heavy) { await this.weightPause(); return undefined; }
     if (action.kind === 'stalled') {
@@ -783,6 +798,7 @@ class Runner {
       const product = this.plan.names[action.name];
       if (action.kind === 'alter' && result.result === 'started' && this.plan.counted.has(product)) {
         this.tally.add(product, this.plan.recipes[product].per_work);
+        this.tellCounts();
       }
       if (state.filling !== true && product) state.filling = this.plan.recipes[product].facility;
     }
@@ -803,7 +819,7 @@ async function runScenario({ api, request, recipes, stop, resume, emit, poll, on
   let text, outcome, detail = null, noexe = false;
   try {
     text = await runner.run();
-    outcome = stop.isSet() ? 'stopped' : text === DONE ? 'done' : 'problem';
+    outcome = stop.isSet() ? 'stopped' : [DONE, DONE_COUNT].includes(text) ? 'done' : 'problem';
   } catch (error) {
     if (!(error instanceof End || error instanceof api.MMError || error instanceof api.GameError)) throw error;
     const said = error instanceof End ? { text: error.message, detail: error.detail } : words.failure(error);

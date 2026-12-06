@@ -39,7 +39,8 @@ function renderRail() {
     button.type = 'button';
     button.setAttribute('role', 'tab');
     button.setAttribute('aria-selected', String(t === type));
-    const count = items.filter((row) => inType(row, t)).length;
+    const query = key(search.value);
+    const count = items.filter((row) => inType(row, t) && (!query || key(row[0]).includes(query))).length;
     button.append(t, Object.assign(document.createElement('span'), { textContent: count.toLocaleString('ko-KR') }));
     button.onclick = () => { type = t; grade = null; render(); };
     return button;
@@ -116,7 +117,7 @@ api.onFeed((message) => {
   search.focus();
 });
 
-search.oninput = () => render();
+search.oninput = () => { if (search.value.trim()) { type = '전체'; grade = null; } render(); };
 document.addEventListener('keydown', (event) => {
   if (event.isComposing || event.keyCode === 229) return;
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {

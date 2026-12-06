@@ -100,8 +100,11 @@ function anyItem(input) {
   if (input.type === STOCK && row[1]) throw new Error('장비는 개수를 셀 수 없어 비축 목표로 고를 수 없습니다.');
   const options = [...new Set(input.options.filter((o) => typeof o === 'string' && OPTION.test(o) && isName(o.slice(2))))];
   const recipe = Number.isSafeInteger(input.recipe) && input.recipe > 0 && input.recipe < 100 ? input.recipe : 0;
+  // 횟수 수행: done = what the runs so far did (crafts / works / items), kept so a stopped run goes on from there (user
+  // 12-07); a goal applied anew from the goal window has none - from 0
+  const done = input.type === COUNT && Number.isSafeInteger(input.done) && input.done > 0 ? Math.min(input.done, input.quantity) : 0;
   return { type: input.type, item: input.item, method: input.method, quantity: input.quantity, options,
-    ...(recipe && { recipe }), ...(input.enabled === false && { enabled: false }) };
+    ...(recipe && { recipe }), ...(done && { done }), ...(input.enabled === false && { enabled: false }) };
 }
 
 // the goal list's line (and the agent channel's label)

@@ -16,7 +16,7 @@ const PREFER = { 철괴: '철괴(철 광석)' };
 const METAL = '금속 가공 시설';
 const WING = '정령의 날개';
 const quiet = () => {};
-const start = (api, plan, budget) => Runner.start(api, plan, budget, new Flag(), new Flag(), quiet,
+const start = (api, plan, budget, emit = quiet) => Runner.start(api, plan, budget, new Flag(), new Flag(), emit,
   { poll: 5, retryCharged: [1, 2, 3], retryFree: 1, weightPoll: 1, recheck: 1 });
 
 test('the recipe tree: each material once at its shallowest depth, 가공 before craft, the unmade ones disabled', () => {
@@ -66,6 +66,11 @@ test('goals: a count goal keeps method, recipe and options; its line says 회 or
   assert.throws(() => model.goal({ ...g, type: 'stockpile' }), /비축 목표로 고를 수 없습니다/);
   assert.throws(() => model.goal({ ...g, method: 'gather' }), /만들 수 없는/);
   assert.throws(() => model.goal({ ...g, item: '없는 아이템' }), /만들 수 없는/);
+  // done: kept for a count goal (at most the quantity), never for a stockpile one
+  assert.equal(model.goal({ ...g, done: 2 }).done, 2);
+  assert.equal(model.goal({ ...g, done: 9 }).done, 3);
+  assert.equal('done' in model.goal({ ...g, done: 0 }), false);
+  assert.equal('done' in model.goal({ type: 'stockpile', item: '동 광석', method: 'gather', quantity: 50, options: [], done: 5 }), false);
 });
 
 class Fake {
@@ -111,7 +116,7 @@ test('횟수 수행: equipment crafts counted from the calls, not the stock', as
   const api = new Fake({ 합금강괴: 20 });
   const goal = { type: 'count', item: '크레센트 엣지소드S', method: 'craft', quantity: 3, options: [] };
   const runner = await start(api, await makePlan(api, [goal], RECIPES), 50);
-  assert.equal(await runner.run(), '비축 목표를 달성했습니다.');
+  assert.equal(await runner.run(), '목표를 달성했습니다.');
   assert.deepEqual(api.commands, [['execute_crafting', '크레센트 엣지소드S', 3]]);
   assert.equal(api.stock.get('합금강괴'), 14);
 });
@@ -121,15 +126,40 @@ test('횟수 수행: 가공 ends at registering the works, held stock and queued
   api.works = [{ DisplayName: '강철괴', FacilityName: METAL, IsCompleted: false }];
   const goal = { type: 'count', item: '강철괴', method: 'alter', quantity: 2, options: [] };
   const runner = await start(api, await makePlan(api, [goal], RECIPES), 50);
-  assert.equal(await runner.run(), '비축 목표를 달성했습니다.');
+  assert.equal(await runner.run(), '목표를 달성했습니다.');
   assert.deepEqual(api.commands, [['execute_altering', '강철괴'], ['execute_altering', '강철괴']]);
 });
 
 test('횟수 수행: gathering counts the rise over what was held; a catalog work for an item outside recipes.json', async () => {
   const api = new Fake({ '동 광석': 500 });
   const runner = await start(api, await makePlan(api, [{ type: 'count', item: '동 광석', method: 'gather', quantity: 50, options: [] }], RECIPES), 50);
-  assert.equal(await runner.run(), '비축 목표를 달성했습니다.');
+  assert.equal(await runner.run(), '목표를 달성했습니다.');
   assert.deepEqual(api.commands, [['execute_gathering', '동 광석'], ['execute_gathering', '동 광석']]);
   const plan = await makePlan(api, [{ type: 'stockpile', item: '철괴', method: 'alter', quantity: 9, options: [], recipe: 1 }], RECIPES);
   assert.deepEqual(plan.recipes.철괴, { inputs: { 광석: 20 }, per_work: 3, seconds: plan.recipes.철괴.seconds, facility: METAL, work: '철괴(광석)' });
+});
+
+test('횟수 수행 goes on from the runs before; each change is said to the app; the tooltip says n/N', async () => {
+  const api = new Fake({ 합금강괴: 20, '동 광석': 500 });
+  const told = [];
+  const emit = (state, text, data) => { if (state === 'count') told.push(...data.counts.map((c) => `${c.item} ${c.done}`)); };
+  const sword = { type: 'count', item: '크레센트 엣지소드S', method: 'craft', quantity: 5, options: [], done: 3 };
+  const ore = { type: 'count', item: '동 광석', method: 'gather', quantity: 50, options: [], done: 30 };
+  const plan = await makePlan(api, [sword, ore], RECIPES);
+  const runner = await start(api, plan, 50, emit);
+  const snapshot = await runner.snapshot();
+  assert.deepEqual(plan.taskPath({ kind: 'craft', name: '크레센트 엣지소드S', count: 2, byproduct: '', route: '' }, ...snapshot),
+    ['크레센트 엣지소드S (3/5회) 제작 중']);
+  assert.deepEqual(plan.taskPath({ kind: 'gather', name: '동 광석', count: 0, byproduct: '', route: '' }, ...snapshot),
+    ['동 광석 (30/50개) 채집 중']);
+  assert.equal(await runner.run(), '목표를 달성했습니다.');
+  assert.deepEqual(api.commands, [['execute_crafting', '크레센트 엣지소드S', 2], ['execute_gathering', '동 광석']]);
+  assert.deepEqual(told, ['크레센트 엣지소드S 3', '동 광석 30', '크레센트 엣지소드S 5', '동 광석 60']);
+});
+
+test('a stockpile goal in the run: the end says 비축 as before', async () => {
+  const api = new Fake({ 합금강괴: 20, 강철괴: 100 });
+  const plan = await makePlan(api, [{ type: 'count', item: '크레센트 엣지소드S', method: 'craft', quantity: 1, options: [] },
+    { type: 'stockpile', item: 'steel', quantity: 90, options: [] }], RECIPES);
+  assert.equal(await (await start(api, plan, 50)).run(), '비축 목표를 달성했습니다.');
 });
