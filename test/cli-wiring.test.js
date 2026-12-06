@@ -15,9 +15,10 @@ const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8
 
 test('the picked path reaches findcli.js at start and after a pick', () => {
   assert.equal((main.match(/cli\.setChosen\(\(\) => cfg\.cliPath \|\| null\)/g) || []).length, 2);
-  assert.match(main, /saveCfg\(\{ cliPath: r\.path \}\)/);
-  assert.match(main, /cli\.pick\(dialog,/);
-  assert.match(main, /if \(r\.wrong\) \{ notify\(\{ text: `\$\{cli\.EXE\}를 골라 주세요`/);
+  // the 커넥터 위치 card (shared/clicard.js, user 12-07): its set() keeps the pick (null = 자동 감지 found it)
+  assert.match(main, /require\('\.\/shared\/clicard'\)\.create\(\{ get: \(\) => cfg\.cliPath \|\| null,/);
+  assert.match(main, /set: \(file\) => \{ saveCfg\(\{ cliPath: file \|\| null \}\); cli\.setChosen/);
+  assert.match(main, /cliCard\?\.keepTop\(\)/);
 });
 
 test('the game window appearing forgets a "not found"', () => {
@@ -27,8 +28,7 @@ test('the game window appearing forgets a "not found"', () => {
 
 test('☰: the item always, the warning line after a run that ended on no connector', () => {
   assert.match(main, /\{ id: 'cli-pick', type: 'item', label: '커넥터 위치 지정…', tip: cli\.shownPath\(cfg\.cliPath\) \? `지정: \$\{cli\.shownPath\(cfg\.cliPath\)\}` : '' \}/);
-  assert.match(main, /const r = host \? await host\.pick\(\) : await cli\.pick\(dialog,/);       // inside mobingi-addon: the host's picker
-  assert.match(main, /if \(!host\) \{ saveCfg\(\{ cliPath: r\.path \}\); cli\.setChosen/);
+  assert.match(main, /const r = host \? await host\.pick\(\) : await connectorCard\(\)\.open\(\);/);       // inside mobingi-addon: the host's card
   assert.match(main, /cliMissing \? \[\{ id: 'cli-pick', type: 'item', label: '⚠ AI 커넥터를 찾지 못했습니다', tip: '눌러서 커넥터 위치 지정', warn: true \}\]/);
   assert.match(main, /cliMissing = info\.noexe === true;/);
   assert.match(main, /if \(id === 'cli-pick'\) setImmediate\(\(\) => void pickCli\(\)\);/);

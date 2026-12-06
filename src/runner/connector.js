@@ -5,7 +5,7 @@
 //   may go (the budget, the balance, the same character) is the runner's to check, before it calls.
 // - call(command, body, { allowError }) -> the parsed body. MMError when the CLI could not deliver it (exit != 0 -
 //   exit 3 = canceled, the message carries "-> exit 3 ("), GameError when the game refused and allowError is off.
-// - The exe: ../findcli.js (MOBINGI_CLI, the registry's install folder, a running game's folder, Program Files (x86) on
+// - The exe: ../shared/findcli.js (MOBINGI_CLI, the registry's install folder, a running game's folder, Program Files (x86) on
 //   C: - F:, PATH - the same file in 숙제도우미 and 무게추), asked at each call (kept once found); a missing one says
 //   where it looked (the log's detail).
 // - A body: an object as compact JSON; ASCII as it is, anything else as base64:<utf-8> - Windows eats Korean in argv.
@@ -19,7 +19,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
-const cli = require('../findcli');
+const cli = require('../shared/findcli');
 
 const READS = ['get_my_info', 'get_currencies', 'get_items', 'get_inventory', 'get_activity', 'get_altering_works',
   'get_alterable_items', 'get_gatherable_items', 'get_craftable_items', 'get_current_environment'];

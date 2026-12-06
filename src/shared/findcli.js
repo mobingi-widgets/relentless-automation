@@ -1,5 +1,6 @@
-// findcli.js - where MabinogiMobile_CLI.exe is. The same file in 극악무도한 자동화 · 숙제도우미 · 무게추 (user 12-06: a game
-// installed somewhere other than Program Files (x86)\MabinogiMobile on C: - F: left another PC with "CLI 없음").
+// findcli.js - where MabinogiMobile_CLI.exe is (user 12-06: a game installed somewhere other than Program Files (x86)\
+// MabinogiMobile on C: - F: left another PC with "CLI 없음"). src/shared since 12-07 (the 커넥터 위치 card, clicard.js -
+// the host looks with it too); before, the same file in 극악무도한 자동화 · 숙제도우미 · 무게추.
 // Looked for in this order - a file counts only if it is there:
 //   1. MOBINGI_CLI
 //   2. the path the user picked - gone: the next step, quietly. Inside mobingi-addon (globalThis.__mobingiHost, contract 1 -
@@ -15,6 +16,8 @@
 // nothing there. A path found is kept until it is gone; a search that found nothing is not run again within 30 s -
 // unless forget() (the game window just appeared: the app started before the game) or a newly picked path. searched()
 // says where it looked (paths only, a user folder's name left out) for the log line of a 'noexe'.
+// detect() (the card's 자동 감지 and its state line): the same search without step 2, at once, and nothing it finds or
+// misses is kept - locate()'s answer and its 30 s wait stay as they were.
 'use strict';
 
 const fs = require('node:fs');
@@ -103,14 +106,15 @@ function createLocator({ env = process.env, exists = fs.existsSync, read = query
   let picked = chosen;
   let lastKey;                  // whose pick and which path the kept answer was found with
 
-  async function search() {
+  // own: the user's pick counts (step 2); keep: what it looked at goes to searched() (not for detect)
+  async function search({ own = true, keep = true } = {}) {
     const tried = [];
     if (env.MOBINGI_CLI) {
       if (exists(env.MOBINGI_CLI)) return env.MOBINGI_CLI;
       tried.push(`MOBINGI_CLI ${masked(env.MOBINGI_CLI)}`);
     }
     const c = host();
-    const mine = c ? hostPath(c) : picked();
+    const mine = !own ? null : c ? hostPath(c) : picked();
     if (isCli(mine)) {
       if (exists(mine)) return mine;
       tried.push(`${c ? '호스트에서 지정한 경로' : '지정한 경로'} ${masked(mine)}`);
@@ -126,7 +130,7 @@ function createLocator({ env = process.env, exists = fs.existsSync, read = query
     }
     for (const p of DEFAULT_EXES) if (exists(p)) return p;
     tried.push('C: ~ F: 기본 위치', 'PATH');
-    searched = `찾아본 곳: ${tried.join(' · ')}`;
+    if (keep) searched = `찾아본 곳: ${tried.join(' · ')}`;
     return null;
   }
 
@@ -155,7 +159,10 @@ function createLocator({ env = process.env, exists = fs.existsSync, read = query
     missedAt = -Infinity;
   }
 
-  return { locate, searched: () => searched, forget, setChosen };
+  // 자동 감지: -> the exe's path | null (no pick, no cache - see above)
+  const detect = () => search({ own: false, keep: false });
+
+  return { locate, detect, searched: () => searched, forget, setChosen };
 }
 
 // ☰ → 커넥터 위치 지정…: Electron's dialog (passed in - this file stays plain Node) -> { path } | { wrong: file name } | null
@@ -171,6 +178,6 @@ async function pick(dialog, parent, current = null) {
 
 const shared = createLocator();
 
-module.exports = { locate: shared.locate, searched: shared.searched, forget: shared.forget, setChosen: shared.setChosen, pick, isCli,
+module.exports = { locate: shared.locate, detect: shared.detect, searched: shared.searched, forget: shared.forget, setChosen: shared.setChosen, pick, isCli,
   hostCli, shownPath,
   createLocator, query, exeIn, masked, EXE, DEFAULT_EXES, ROOTS, SCRIPT };

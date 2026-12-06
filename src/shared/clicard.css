@@ -1,0 +1,19 @@
+/* the 커넥터 위치 card (clicard.html): the shared dialog card (update.css) plus its state line and its box */
+#card { width: 480px; }
+.state { display: flex; align-items: flex-start; gap: 8px; margin: 2px 0 12px; padding: 8px 10px; border-radius: 8px; background: rgba(255,255,255,.05); font-size: 12.5px; }
+.state .k { flex: none; font-weight: 700; color: #fff; }
+.state .v { color: #cfcabe; word-break: break-all; font-size: 12px; user-select: text; }
+.state .d { flex: none; width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; background: #4fd68f; }
+.state.picked .d { background: #7cc4ff; }
+.state.none .d { background: #ff6b5e; }
+.state.none .k { color: #ff8a7e; }
+.state.searching .d { background: #6b717d; }
+.state.searching .k { color: #9aa0ad; font-weight: 400; }
+.lab { display: block; font-size: 12px; color: #9aa0ad; margin: 0 0 4px; }
+.inrow { display: flex; gap: 6px; margin: 0 0 4px; }
+.inrow input { flex: 1; min-width: 0; font: inherit; font-size: 12.5px; color: #e7e3da; background: #11141a; border: 1px solid rgba(255,255,255,.18); border-radius: 8px; padding: 6px 9px; outline: 0; user-select: text; }
+.inrow input:focus { border-color: #7cc4ff; }
+.inrow input.bad { border-color: #ff6b5e; }
+.inrow input::placeholder { color: #6f7581; }
+.inrow button { padding: 6px 10px; }
+.msg { min-height: 18px; margin: 0 0 10px; font-size: 11.5px; color: #ff8a7e; }

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'">
+<title>커넥터 위치</title>
+<link rel="stylesheet" href="update.css">
+<link rel="stylesheet" href="clicard.css">
+</head>
+<body>
+<!-- the 커넥터 위치 card (clicard.js - user 2026-12-07), on the overlays' dialog card (update.css) -->
+<div id="card">
+  <h1>커넥터 위치</h1>
+  <div id="state" class="state searching"><span class="d"></span><span class="k"></span><span class="v"></span></div>
+  <label class="lab" for="in">MabinogiMobile_CLI.exe 또는 게임 폴더</label>
+  <div class="inrow"><input id="in" spellcheck="false" autocomplete="off" placeholder="경로 붙여넣기"><button class="ghost" id="find" type="button">🔍 찾기</button></div>
+  <div class="msg" id="msg"></div>
+  <div id="row">
+    <button class="ghost" id="auto" type="button">자동 감지</button>
+    <span class="grow"></span>
+    <button class="ghost" id="close" type="button">닫기</button>
+    <button class="primary" id="save" type="button" disabled>저장</button>
+  </div>
+</div>
+<script src="cardsize.js"></script>
+<script src="clicard-ui.js"></script>
+</body>
+</html>

@@ -1,5 +1,6 @@
-// findcli.js (user 12-06): where MabinogiMobile_CLI.exe is, step by step, with a stand-in registry / process read and a
-// stand-in file check - nothing real is read. The same file in 극악무도한 자동화 · 숙제도우미 · 무게추.
+// shared/findcli.js (user 12-06): where MabinogiMobile_CLI.exe is, step by step, with a stand-in registry / process read
+// and a stand-in file check - nothing real is read; detect() (the 커넥터 위치 card's 자동 감지, 12-07). The same test file in
+// every program that has the card (test/ or test/unit/).
 'use strict';
 
 const { test } = require('node:test');
@@ -7,8 +8,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const up = fs.existsSync(path.join(__dirname, '..', 'src', 'findcli.js')) ? '..' : path.join('..', '..');
-const { createLocator, exeIn, query, pick, isCli, masked, hostCli, shownPath, SCRIPT, ROOTS, EXE, DEFAULT_EXES } = require(path.join(__dirname, up, 'src', 'findcli.js'));
+const up = fs.existsSync(path.join(__dirname, '..', 'src', 'shared', 'findcli.js')) ? '..' : path.join('..', '..');
+const { createLocator, exeIn, query, pick, isCli, masked, hostCli, shownPath, SCRIPT, ROOTS, EXE, DEFAULT_EXES } = require(path.join(__dirname, up, 'src', 'shared', 'findcli.js'));
 
 const EMPTY = { named: [], listed: [], processes: [] };
 const REG = 'G:\\Games\\MabinogiMobile';
@@ -179,4 +180,32 @@ test('the read: one hidden PowerShell, reads only; a failure or odd output is "n
   assert.deepEqual(ROOTS.map((r) => r.split('\\')[0] + (r.includes('WOW6432Node') ? ' WOW' : '')), ['HKLM: WOW', 'HKLM:', 'HKCU:']);
   for (const part of ["'MabinogiM'", 'InstallLocation', 'Mabinogi ?Mobile', '마비노기 ?모바일', 'Get-Process -Name MabinogiMobile', 'QueryFullProcessImageNameW', '0x1000']) assert.ok(SCRIPT.includes(part), part);
   assert.ok(!/Set-ItemProperty|Remove-Item|New-Item|Stop-Process/.test(SCRIPT));
+});
+
+test('detect() (자동 감지): the search without the pick - standalone or in the host; MOBINGI_CLI still first; nothing -> null', async () => {
+  const m = machine({ files: [PICKED, exeIn(REG)], read: { ...EMPTY, named: [REG] }, chosen: () => PICKED });
+  assert.equal(await m.locator.detect(), exeIn(REG));
+  const hosted = createLocator({ env: {}, exists: (p) => p === exeIn(REG) || p === PICKED, read: async () => ({ ...EMPTY, named: [REG] }), now: () => 0,
+    host: () => ({ path: () => PICKED, pick: async () => ({}) }) });
+  assert.equal(await hosted.detect(), exeIn(REG));
+  const env = machine({ env: { MOBINGI_CLI: 'X:\\cli.exe' }, files: ['X:\\cli.exe', exeIn(REG)], read: { ...EMPTY, named: [REG] }, chosen: () => PICKED });
+  assert.equal(await env.locator.detect(), 'X:\\cli.exe');
+  assert.equal(await machine({ chosen: () => PICKED, files: [PICKED] }).locator.detect(), null);
+});
+
+test('detect() keeps nothing: locate()\'s answer, its 30 s wait and searched() stay as they were', async () => {
+  const m = machine();
+  assert.equal(await m.locator.locate(), EXE);
+  const before = m.locator.searched();
+  m.have.add(DEFAULT_EXES[1]);
+  assert.equal(await m.locator.detect(), DEFAULT_EXES[1]);       // found at once - no 30 s wait for it
+  assert.equal(await m.locator.locate(), EXE);                   // locate's miss still waits its 30 s
+  assert.equal(m.locator.searched(), before);
+  m.clock.t = 31 * 1000;
+  assert.equal(await m.locator.locate(), DEFAULT_EXES[1]);
+  const nothing = machine({ chosen: () => PICKED });
+  await nothing.locator.locate();
+  const said = nothing.locator.searched();
+  await nothing.locator.detect();
+  assert.equal(nothing.locator.searched(), said);                // (detect's own misses are not the log line)
 });
