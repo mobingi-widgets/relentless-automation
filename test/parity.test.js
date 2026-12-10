@@ -73,10 +73,13 @@ function makeCase() {
 
 const uncounted = (line) => line.replace(/ \([0-9,]+(?:\/[0-9,]+)?개\)/g, '');
 
-async function runJs(c) {
+// ordered: the list's order decides who gets a short material (user 12-10, Plan.allocation) - the Python planner has no
+// such rule, so a case is compared with it as the planner was before (parts off), and the ordered run is checked apart
+async function runJs(c, ordered = false) {
   const out = {};
   let plan;
   try { plan = new Plan(c.goals, c.recipes); } catch { return { error: true }; }
+  if (!ordered) plan.parts = null;
   const stock = new Counter(c.stock);
   const usable = new Counter(c.usable);
   const calls = [];
@@ -95,6 +98,7 @@ async function runJs(c) {
   out.progress = plan.progress(stock);
   if (action && !['done', 'stalled'].includes(action.kind)) out.path = plan.taskPath(action, stock, usable, c.works);
   out.wait = plan.taskPath(Action('wait'), stock, usable, c.works);
+  if (ordered) Object.assign(out, { heldBack: plan.heldBack, partial: plan.partial });
   return out;
 }
 
@@ -105,8 +109,22 @@ test('the Node planner decides as the Python one on generated cases', { skip: !h
   assert.equal(py.status, 0, py.stderr);
   const expected = JSON.parse(py.stdout);
   const kinds = {};
+  let reordered = 0;
   for (let i = 0; i < cases.length; i += 1) {
     const got = await runJs(cases[i]);
+    // the list's order: the same decision, or one it explains - a step held back for a goal before (heldBack), or a
+    // craft of fewer (that goal's part only)
+    const ordered = await runJs(cases[i], true);
+    if (!got.error && !got.action?.error && !ordered.action?.error) {
+      const same = JSON.stringify(ordered.action) === JSON.stringify(got.action);
+      if (!same) {
+        reordered += 1;
+        const fewer = ordered.action.kind === 'craft' && (ordered.partial === ordered.action.name ||
+          (got.action.kind === 'craft' && ordered.action.name === got.action.name && ordered.action.count < got.action.count));
+        assert.ok(ordered.heldBack || fewer, `case ${i}: the order changed the decision unexplained: ${JSON.stringify([got.action, ordered.action])}`);
+      }
+      if (cases[i].goals.length === 1) assert.ok(same, `case ${i}: one goal - the order cannot matter`);
+    }
     const want = expected[i];
     if (want.error || got.error) { assert.equal(!!got.error, !!want.error, `case ${i}: refused on one side only`); continue; }
     if (want.action.error || got.action.error) { assert.equal(!!got.action.error, !!want.action.error, `case ${i}: next() threw on one side only`); continue; }
@@ -117,5 +135,5 @@ test('the Node planner decides as the Python one on generated cases', { skip: !h
   }
   // the cases must reach every kind of decision, or the comparison proves little
   for (const kind of ['alter', 'collect', 'gather', 'craft', 'wait', 'done', 'stalled']) assert.ok(kinds[kind] > 0, `no case ended in ${kind}: ${JSON.stringify(kinds)}`);
-  console.log(`parity: ${cases.length} cases`, kinds);
+  console.log(`parity: ${cases.length} cases`, kinds, `· the list's order changed ${reordered}`);
 });

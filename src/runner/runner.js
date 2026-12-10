@@ -62,6 +62,8 @@ function retryText(code, name, kind = null) {
   if (code === 'timeout') return `${at}게임 응답 시간 초과 · 다시 시도합니다.`;
   // user 12-01: "지금 상태에서는 할 수 없음" (a popup open, …) pauses too
   if (code === 'invalid_state' || code === 'not_available') return `${at}지금 상태에서는 할 수 없습니다 · 게임 화면을 확인해 주세요. 풀리면 다시 진행합니다.`;
+  // user 12-10: storage materials cost 분해된 장비 부품 from the bag - the user fills it, then ☰ 재개 (or the next try)
+  if (code === TRANSFER_COST) return `${at}분해된 장비 부품이 모자라 창고 재료를 쓸 수 없습니다 · 가방에 채우면 다시 진행합니다.`;
   return `${at}수령할 완료 가공 없음 · 다시 시도합니다.`;
 }
 // the bag (user 12-01): from HEAVY % nothing is gathered (a gather running stops) - crafts, alters and collects go on;
@@ -91,7 +93,8 @@ function soonest(works) {
   return left.length ? Math.min(...left) : null;
 }
 
-const retryable = (code, kind) => words.TRANSIENT.has(code) || (kind === 'collect' && COLLECT_NOT_READY.has(code));
+const TRANSFER_COST = 'insufficient_transfer_cost';
+const retryable = (code, kind) => words.TRANSIENT.has(code) || code === TRANSFER_COST || (kind === 'collect' && COLLECT_NOT_READY.has(code));
 
 // a threading.Event
 class Flag {
@@ -205,6 +208,7 @@ class Runner {
     this.tally = new Counter(plan.earlier);      // 횟수 수행 goals: crafts / works x per_work, the runs before included (user 12-07)
     this.told = new Map();           // 횟수 수행 goals: the done last said to the app (count)
     this.baseline = new Map();       // 횟수 수행 gather goals: the count held when the run first looked
+    this.hold = new Counter();       // a 양산 phase: what the goals before it keep (usePlan)
     this.initialWings = null;
     this.outstanding = null;      // a gather still running when its loop ended (Python's executor waits for it)
   }
@@ -290,7 +294,14 @@ class Runner {
     }
     const works = await this.rows('get_altering_works');
     this.lastStock = new Counter(stock);
+    // a 양산 phase sees the stock without what the goals before it keep (user 12-10: their targets stay reached)
+    for (const [name, kept] of this.hold) {
+      stock.set(name, Math.max(0, stock.get(name) - kept));
+      usable.set(name, Math.max(0, usable.get(name) - kept));
+    }
     this.counting(stock, usable);
+    // 아이템 양산: its target again from this stock - every call's output (a great success's extra too) counts (user 12-10)
+    if (this.plan.mass) this.plan.remeasure(stock, usable, works);
     const progress = this.plan.progress(stock);
     if (progress !== this.lastProgress) { this.lastProgress = progress; this.emit('progress', '', { percent: progress }); }
     return [stock, usable, works];
@@ -308,15 +319,30 @@ class Runner {
     this.tellCounts(stock);
   }
 
-  // the app keeps each 횟수 수행 goal's done in the scenario (main.js 'count'): a stopped run goes on from there
+  // the app keeps each 횟수 수행 / 양산 goal's done in the scenario (main.js 'count'): a stopped run goes on from there
   tellCounts(stock = null) {
     const counts = [];
     for (const [name, method] of this.plan.counted) {
       const units = stock ? stock.get(name) : this.tally.get(name);
       const done = Math.floor(units / this.plan.per.get(name));
-      if (this.told.get(name) !== done) { this.told.set(name, done); counts.push({ item: name, method, done }); }
+      if (this.told.get(name) !== done) {
+        this.told.set(name, done);
+        counts.push({ item: name, method, done, ...(name === this.plan.mass && { mass: true }) });
+      }
     }
     if (counts.length) this.emit('count', '', { counts });
+  }
+
+  // the next phase of a run (user 12-10: the 양산 goals after the others, one by one in list order): its plan, and what
+  // the goals before keep. The wings, the budget and the character go on.
+  usePlan(plan, hold = new Counter()) {
+    this.plan = plan;
+    this.hold = hold;
+    this.tally = new Counter(plan.earlier);
+    this.told = new Map();
+    this.baseline = new Map();
+    this.lastProgress = null;
+    this.full = new Map();
   }
 
   async available(command, field, name) {
@@ -602,8 +628,8 @@ class Runner {
     if (taken) state.charged += 1;
     this.retries.set(key, state);
     const wait = taken ? this.retryCharged[Math.min(state.charged, this.retryCharged.length) - 1] : this.retryFree;
-    // an in-game popup (blocked): ☰ 인게임 팝업 닫고 재개 tries again at once (manual: the menu shows it)
-    const popup = code === 'blocked';
+    // an in-game popup (blocked) or a bag short of 분해된 장비 부품: ☰ 재개 tries again at once (manual: the menu shows it)
+    const popup = code === 'blocked' || code === TRANSFER_COST;
     this.resume.clear();
     if (popup && retry.kind === 'dead') {
       // 부활 (user 12-02): the user picks the revive option; free get_activity reads tell when the character is up, and
@@ -762,10 +788,12 @@ class Runner {
       `${name} · 대기열 가득 · 가장 빠른 완료 ${Math.max(1, Math.ceil((until - Date.now()) / 60000))}분 뒤`);
     this.note([heavy ? `가방 무게 ${Math.floor(this.weight)}% · 채집 쉼` : '', ...waits].filter(Boolean).join('\n'));
     const action = await this.choose(state.filling, snapshot, false, heavy);
-    if (action.kind === 'done') return this.plan.goals.every((g) => g.type === 'count') ? DONE_COUNT : DONE;
+    if (action.kind === 'done') return this.plan.goals.every((g) => ['count', 'mass'].includes(g.type)) ? DONE_COUNT : DONE;
     // heavy with nothing to make and nothing in the queues: only the user can go on (user 12-01 b)
     if (action.kind === 'stalled' && heavy) { await this.weightPause(); return undefined; }
     if (action.kind === 'stalled') {
+      // the list's order (user 12-10): a step a goal before needs the materials of
+      if (this.plan.heldBack) return `${this.plan.heldBack} · 앞 목표에 쓸 재료라 더 만들지 않습니다.`;
       if (action.name === TANNIN) return `타닌 가루가 ${action.count}개 부족합니다. 나뭇가지를 직접 분해한 뒤 다시 시작해 주세요.`;
       if (action.name) return `${action.name} 부산물을 얻을 수 있는 채집 대상을 시나리오에서 찾지 못했습니다.`;
       return '진행할 수 있는 제작·가공·채집이 없습니다.';
@@ -813,12 +841,33 @@ async function runScenario({ api, request, recipes, stop, resume, emit, poll, on
   const goals = request.goals.filter((g) => g.enabled !== false);
   if (!goals.length) throw new End('실행할 목표를 선택해 주세요.');
   const budget = validateBudget(request.budget);
-  const plan = await makePlan(api, goals, recipes);
-  const runner = await Runner.start(api, plan, budget, stop, resume, emit, { poll });
+  // phases (user 12-10): the other goals together, then each 양산 goal in list order - each from what the ones before left
+  const base = goals.filter((g) => g.type !== 'mass');
+  const phases = [...(base.length ? [base] : []), ...goals.filter((g) => g.type === 'mass').map((g) => [g])];
+  const plans = [];
+  for (const phase of phases) plans.push(await makePlan(api, phase, recipes));
+  const runner = await Runner.start(api, plans[0], budget, stop, resume, emit, { poll });
   onRunner(runner);
   let text, outcome, detail = null, noexe = false;
+  let stalled = null;              // the other goals' end when they could not finish (the 양산 goals still ran)
   try {
-    text = await runner.run();
+    let hold = new Counter();
+    for (const [i, plan] of plans.entries()) {
+      if (i) runner.usePlan(plan, hold);
+      text = await runner.run();
+      if (stop.isSet()) break;
+      if (![DONE, DONE_COUNT].includes(text)) {
+        // the other goals stopped short: the 양산 goals run around what they keep (user 12-10), the stop still said
+        if (i || base.length === 0 || plans.length === 1) break;
+        stalled = text;
+        runner.emit('manual', text);
+      }
+      // what the other goals keep - their targets, and all they still need when they stopped short (user 12-10)
+      if (!i && base.length) hold = plans[0].kept(...await runner.snapshot());
+    }
+    if (stalled && [DONE, DONE_COUNT].includes(text)) text = stalled;
+    // the end's words: 비축 목표를 달성했습니다 when a stockpile goal was in it (user 12-10)
+    else if ([DONE, DONE_COUNT].includes(text)) text = goals.every((g) => ['count', 'mass'].includes(g.type)) ? DONE_COUNT : DONE;
     outcome = stop.isSet() ? 'stopped' : [DONE, DONE_COUNT].includes(text) ? 'done' : 'problem';
   } catch (error) {
     if (!(error instanceof End || error instanceof api.MMError || error instanceof api.GameError)) throw error;
@@ -839,4 +888,64 @@ async function runScenario({ api, request, recipes, stop, resume, emit, poll, on
   return { runner, text, spent, attempts: runner.attempts, outcome, detail, ...(noexe && { noexe }) };
 }
 
-module.exports = { Runner, End, Flag, makePlan, validateBudget, runScenario, dialogue, COST, MAX_BUDGET, RETRY_CHARGED, RETRY_FREE };
+// the stock and the works, as the runner reads them (free) - [stock, usable, works]
+async function readStock(api) {
+  const stock = new Counter();
+  const usable = new Counter();
+  for (const row of api.payloadList(await api.call('get_items')) ?? []) {
+    if (!['inventory', 'character_storage', 'account_storage'].includes(row.Location)) continue;
+    const count = row.Count || 0;
+    if (row.DisplayName && Number.isInteger(count) && count > 0) {
+      stock.add(row.DisplayName, count);
+      if (!row.IsLocked) usable.add(row.DisplayName, count);
+    }
+  }
+  const works = api.payloadList(await api.call('get_altering_works'));
+  if (works === null) throw new End('get_altering_works 응답을 확인할 수 없습니다.');
+  return [stock, usable, works];
+}
+
+// a count / 양산 product reads as done (0 for an estimate - none of it is made yet)
+function asDone(plan, [stock, usable, works]) {
+  const s = new Counter(stock);
+  const u = new Counter(usable);
+  for (const name of plan.counted.keys()) { s.set(name, 0); u.set(name, 0); }
+  return [s, u, works];
+}
+
+// what the goals before a 양산 goal leave it (user 12-10): the stockpile goals' targets held back, their and the count
+// goals' inputs taken, the steps they make added; an earlier 양산 goal takes what its count takes
+async function leftAfter(api, recipes, goals, snapshot) {
+  let [stock, usable, works] = snapshot;
+  const base = goals.filter((g) => g.type !== 'mass');
+  if (base.length) {
+    const plan = await makePlan(api, base, recipes);
+    [stock, usable] = plan.after(...asDone(plan, [stock, usable, works]));
+    for (const [name, target] of plan.targets) {
+      if (plan.counted.has(name)) continue;
+      stock.set(name, Math.max(0, stock.get(name) - target));
+      usable.set(name, Math.max(0, usable.get(name) - target));
+    }
+    works = [];
+  }
+  for (const goal of goals.filter((g) => g.type === 'mass')) {
+    const plan = await makePlan(api, [goal], recipes);
+    const view = asDone(plan, [stock, usable, works]);
+    plan.remeasure(...view);
+    [stock, usable] = plan.after(...view);
+    works = [];
+  }
+  return [stock, usable, works];
+}
+
+// the goal window's 예상 줄 of a 양산 goal (free reads only): { count, short, wings, hours, before }
+async function estimateMass(api, recipes, goal, before = []) {
+  const plan = await makePlan(api, [goal], recipes);
+  const snapshot = await leftAfter(api, recipes, before.filter((g) => g.enabled !== false), await readStock(api));
+  const view = asDone(plan, snapshot);
+  const { count, short } = plan.remeasure(...view);
+  const { calls, seconds } = plan.effort(...view);
+  return { count, short, wings: calls * COST, hours: seconds / 3600, before: before.some((g) => g.enabled !== false) };
+}
+
+module.exports = { Runner, End, Flag, makePlan, validateBudget, runScenario, estimateMass, dialogue, COST, MAX_BUDGET, RETRY_CHARGED, RETRY_FREE };

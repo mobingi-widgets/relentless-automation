@@ -30,7 +30,11 @@ h2, legend { font-size: 14px; font-weight: 700; margin: 0; color: #fff; }
 .goal-row[data-drop-side]::after { content: ''; position: absolute; inset-inline: 0; height: 2px; border-radius: 1px; background: #5aa9d7; pointer-events: none; }
 .goal-row[data-drop-side="before"]::after { top: 0; }
 .goal-row[data-drop-side="after"]::after { bottom: 0; }
-.goal-row .edit { flex: 1; min-width: 0; text-overflow: ellipsis; overflow: hidden; text-align: left; }
+.goal-row .edit { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; overflow: hidden; text-align: left; }
+.goal-row .edit .item { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.goal-row .edit .kind { flex: none; white-space: nowrap; }
+.goal-row .edit .pin { flex: none; font-size: 11px; }
+.goal-row.mass .edit { border-color: rgba(23,168,138,.45); }
 .goal-row .remove { padding-inline: 7px; }
 .goal-row input { flex: none; margin: 0 2px; accent-color: #17a88a; }
 .goal-row:has(input:not(:checked)) .edit { color: #aeb8c5; }
@@ -83,3 +87,8 @@ h2, legend { font-size: 14px; font-weight: 700; margin: 0; color: #fff; }
 #status { color: #ffb3ab; }
 #scenario-title { margin: 0 0 8px; }
 #goal-fields > #warn { margin-bottom: 0; }
+/* 아이템 양산의 예상 줄 (user 12-10) */
+.estimate { margin: 0; padding: 7px 10px; border-radius: 7px; background: rgba(255,255,255,.05); font-size: 12.5px; color: #cfcabe; }
+.estimate b { color: #fff; }
+.estimate .why { display: block; color: #aeb8c5; font-size: 12px; margin-top: 2px; }
+.estimate.zero b { color: #f2b25c; }

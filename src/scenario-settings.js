@@ -23,18 +23,34 @@ function renderOptions() {
 
 function editGoal(index = null, type = 'stockpile') {
   const entry = selected();
-  if (entry) api.scenario('open-goal', { index, goal: entry.goals[index], type });
+  // before: the goals that run first (a 양산 goal's estimate leaves their share - user 12-10)
+  const before = index === null ? (type === 'mass' ? entry?.goals : entry?.goals.filter((g) => !isMass(g))) : entry?.goals.slice(0, index);
+  if (entry) api.scenario('open-goal', { index, goal: entry.goals[index], type, before: (before ?? []).filter((g) => g.enabled !== false) });
 }
 
-// scenario-model.js label(): 비축 = a stock to reach, 횟수 수행 = what the run does (user 12-07)
+// scenario-model.js labelParts(): 비축 = a stock to reach, 횟수 수행 = what the run does (user 12-07), 양산 = as many as
+// the stock makes (user 12-10). Two parts: a long name is cut, the kind always shows (user 12-10).
 function goalLabel(goal) {
-  const n = goal.quantity.toLocaleString('ko-KR');
   const name = items[goal.item]?.label ?? goal.item;
-  if (goal.type !== 'count') return `${name} ${n}개 비축`;
-  return goal.method === 'gather' ? `${name} ${n}개 채집` : `${name} ${n}회 ${goal.method === 'craft' ? '제작' : '가공'}`;
+  if (goal.type === 'mass') return [name, '양산'];
+  const n = goal.quantity.toLocaleString('ko-KR');
+  if (goal.type !== 'count') return [name, `${n}개 비축`];
+  return [name, goal.method === 'gather' ? `${n}개 채집` : `${n}회 ${goal.method === 'craft' ? '제작' : '가공'}`];
 }
+
+// 양산 goals stay together at the end of the list (📌), moved only among themselves (user 12-10): the places a goal may
+// take, [first, last]
+const isMass = (goal) => goal?.type === 'mass';
+function zone(goal) {
+  const list = selected().goals;
+  const first = list.findIndex(isMass);
+  const split = first < 0 ? list.length : first;
+  return isMass(goal) ? [split, list.length - 1] : [0, split - 1];
+}
+const clampTo = (goal, index) => { const [low, high] = zone(goal); return Math.max(low, Math.min(high, index)); };
 
 function moveGoal(from, to) {
+  to = clampTo(selected().goals[from], to);
   if (from === to) return;
   const entries = selected().goals;
   entries.splice(to, 0, entries.splice(from, 1)[0]);
@@ -64,13 +80,29 @@ function renderGoals() {
     row.dataset.index = String(index);
     const edit = document.createElement('button');
     edit.className = 'edit';
-    edit.textContent = goalLabel(goal);
+    const [itemText, kindText] = goalLabel(goal);
+    const itemPart = document.createElement('span');
+    itemPart.className = 'item';
+    itemPart.textContent = itemText;
+    const kindPart = document.createElement('span');
+    kindPart.className = 'kind';
+    kindPart.textContent = kindText;
+    edit.append(itemPart, kindPart);
+    edit.title = `${itemText} ${kindText}`;
     edit.onclick = () => editGoal(index);
+    if (isMass(goal)) {
+      row.classList.add('mass');
+      const pin = document.createElement('span');
+      pin.className = 'pin';
+      pin.textContent = '📌';
+      pin.title = '양산 목표는 늘 맨 아래에서, 위에 있는 것부터 돌아갑니다';
+      edit.prepend(pin);
+    }
     const move = document.createElement('button');
     move.type = 'button';
     move.className = 'move';
     move.draggable = true;
-    move.setAttribute('aria-label', `${edit.textContent} 순서 이동`);
+    move.setAttribute('aria-label', `${edit.title} 순서 이동`);
     move.setAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown');
     move.ondragstart = (event) => {
       draggedGoal = index;
@@ -83,15 +115,15 @@ function renderGoals() {
     move.onkeydown = (event) => {
       if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
       event.preventDefault();
-      const next = index + (event.key === 'ArrowUp' ? -1 : 1);
-      if (next < 0 || next >= selected().goals.length) return;
+      const next = clampTo(goal, index + (event.key === 'ArrowUp' ? -1 : 1));
+      if (next === index) return;
       moveGoal(index, next);
       goals.children[next].firstElementChild.focus();
     };
     const enabled = document.createElement('input');
     enabled.type = 'checkbox';
     enabled.checked = goal.enabled !== false;
-    enabled.setAttribute('aria-label', `${edit.textContent} 실행`);
+    enabled.setAttribute('aria-label', `${edit.title} 실행`);
     enabled.onchange = () => {
       if (enabled.checked) delete goal.enabled;
       else goal.enabled = false;
@@ -99,7 +131,7 @@ function renderGoals() {
     const remove = document.createElement('button');
     remove.className = 'remove';
     remove.textContent = '삭제';
-    remove.setAttribute('aria-label', `${edit.textContent} 목표 삭제`);
+    remove.setAttribute('aria-label', `${edit.title} 목표 삭제`);
     remove.onclick = () => { selected().goals.splice(index, 1); renderGoals(); };
     row.append(move, enabled, edit, remove);
     goals.append(row);
@@ -121,8 +153,13 @@ function render() {
 api.onFeed((message) => {
   if (message.type === 'scenario-init') { current = message.state; items = message.items; render(); }
   if (message.type === 'scenario-goal') {
-    if (message.index === null) selected().goals.push(message.goal);
-    else {
+    if (message.index === null) {
+      // a new goal goes to the end of its zone: 양산 at the very end, any other before the first 양산
+      const list = selected().goals;
+      const first = list.findIndex(isMass);
+      if (isMass(message.goal) || first < 0) list.push(message.goal);
+      else list.splice(first, 0, message.goal);
+    } else {
       const previous = selected().goals[message.index];
       selected().goals[message.index] = { ...message.goal, ...(previous.enabled === false && { enabled: false }) };
     }

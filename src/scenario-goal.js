@@ -14,9 +14,13 @@ const qtyLabel = $('#quantity-label');
 const options = $('#options');
 const status = $('#status');
 const note = $('#material-note');
+const estimate = $('#estimate');
 const METHOD_WORD = { craft: '제작', alter: '가공', gather: '채집' };
 const METHOD_KEY = { c: 'craft', a: 'alter', g: 'gather' };
+const TITLES = { stockpile: '목표 설정 · 아이템 비축', count: '목표 설정 · 횟수 수행', mass: '목표 설정 · 아이템 양산' };
 let items, catalog, ix, type = 'stockpile';
+let before = [];    // 아이템 양산: the goals that run first (their materials are left out of the estimate - user 12-10)
+let asked = 0;      // the estimate asked last (an older answer is dropped)
 let current = null; // { legacy: id } | { name, method, recipe }
 let generic = [];   // goalTree.options of the current generic item
 
@@ -101,25 +105,65 @@ function render(checked = [], gatherModes = {}) {
   }
   itemButton.classList.remove('empty');
   itemName.textContent = current.name;
-  const ways = methodsOf(current.name).filter((m) => type === 'count' || m !== 'gather' || methodsOf(current.name).length === 1);
+  const ways = methodsOf(current.name).filter((m) => type === 'count' || m !== 'gather' || (type === 'stockpile' && methodsOf(current.name).length === 1));
   showSelect(method, $('#method-label'), ways.map((m) => [m, METHOD_WORD[m]]), current.method);
   const recipes = window.goalTree.recipesOf(ix, current.name, current.method);
   showSelect(recipe, $('#recipe-label'), recipes.map((r, i) => [i, `${i + 1} · ${Object.entries(r.inputs).map(([m, n]) => `${m} ${n}`).join(', ')}`]), current.recipe ?? 0);
   qtyLabel.textContent = type === 'count' ? `${METHOD_WORD[current.method]} ${current.method === 'gather' ? '개수' : '횟수'}` : '목표 수량';
   generic = current.method === 'gather' ? [] : window.goalTree.options(ix, current.name, current.method, current.recipe ?? 0);
+  // 아이템 양산: no gathering - the sub crafts / works only (user 12-10)
+  if (type === 'mass') generic = generic.filter(({ id, disabled }) => !disabled && !id.startsWith('g:'));
   materials.hidden = !generic.length;
   options.replaceChildren(...checkboxRows(generic, checked, new Map()));
-  note.textContent = type === 'count'
+  note.textContent = type === 'mass' ? '가진 재료로 만들 수 있는 만큼 만들면 끝납니다. 실행할 때 재고를 다시 셉니다.'
+    : type === 'count'
     ? { craft: '정한 횟수만큼 제작하면 끝납니다.', alter: '정한 횟수만큼 가공을 맡기면 끝납니다.', gather: '정한 개수만큼 채집하면 끝납니다.' }[current.method]
       + (generic.length ? ' 보유 재료를 먼저 쓰고, 선택한 부족분만 채집·가공합니다.' : '')
     : current.method === 'gather' ? '부족한 만큼 채집합니다.' : '보유 재료를 먼저 쓰고, 선택한 부족분만 채집·가공합니다.';
   refreshDependencies();
+  askEstimate();
+}
+
+function chosenGoal() {
+  const ids = [...options.querySelectorAll('input[type=checkbox]:checked:not(:disabled)')].map((field) => field.value);
+  const goal = { type, item: current.name, method: current.method, options: window.goalTree.chosen(generic, ids) };
+  if (type !== 'mass') goal.quantity = qty.valueAsNumber;
+  if (window.goalTree.recipesOf(ix, current.name, current.method).length > 1) goal.recipe = current.recipe ?? 0;
+  return goal;
+}
+
+// the 예상 줄 (user 12-10): the main process reads the stock (free) and plans the most counts it makes
+function askEstimate() {
+  estimate.hidden = type !== 'mass' || !current || !!current.legacy;
+  if (estimate.hidden) return;
+  asked += 1;
+  estimate.classList.remove('zero');
+  estimate.replaceChildren(Object.assign(document.createElement('b'), { textContent: '예상을 세는 중…' }));
+  api.scenario('estimate', { key: asked, goal: chosenGoal(), before });
+}
+
+function showEstimate({ key, result, error }) {
+  if (key !== asked || estimate.hidden) return;
+  const b = (text) => Object.assign(document.createElement('b'), { textContent: text });
+  const why = (text) => Object.assign(document.createElement('span'), { className: 'why', textContent: text });
+  if (error) { estimate.replaceChildren(b(error)); return; }
+  const n = (value) => value.toLocaleString('ko-KR');
+  const ahead = result.before ? ' · 앞 목표 재료는 빼고 계산' : '';
+  estimate.classList.toggle('zero', !result.count);
+  if (!result.count) {
+    estimate.replaceChildren(b('지금 재고로는 만들 수 없습니다'),
+      ...(result.short ? [why(`먼저 떨어지는 재료: ${result.short}${result.before ? ' · 앞 목표가 만들면 실행 때 다시 셉니다' : ''}`)] : []));
+    return;
+  }
+  const hours = result.hours > 0 ? ` · 가공 대기 약 ${n(Math.max(1, Math.round(result.hours)))}시간` : '';
+  estimate.replaceChildren(b(`예상 약 ${n(result.count)}회 · 날개 약 ${n(result.wings)}개`), `${hours}${ahead}`,
+    ...(result.short ? [why(`먼저 떨어지는 재료: ${result.short}`)] : []));
 }
 
 function choose(name, saved = null) {
   const legacy = type === 'stockpile' ? legacyByName().get(name) ?? (items[name] ? name : null) : null;
   if (legacy) { current = { legacy }; render(saved?.options, saved?.gatherModes); return; }
-  const ways = methodsOf(name);
+  const ways = methodsOf(name).filter((m) => type !== 'mass' || m !== 'gather');
   if (!ways.length) { status.textContent = '이 아이템은 고를 수 없습니다.'; return; }
   const want = saved?.method && ways.includes(saved.method) ? saved.method : ways[0];
   current = { name, method: want, recipe: saved?.recipe ?? 0 };
@@ -132,17 +176,22 @@ api.onFeed((message) => {
     items = message.items;
     catalog = message.catalog;
     ix = catalog && window.goalTree.index(catalog);
-    type = message.goalType === 'count' ? 'count' : 'stockpile';
+    type = Object.hasOwn(TITLES, message.goalType) ? message.goalType : 'stockpile';
+    before = Array.isArray(message.before) ? message.before : [];
     document.body.dataset.type = type;
-    $('#title').textContent = type === 'count' ? '목표 설정 · 횟수 수행' : '목표 설정 · 아이템 비축';
-    $('#basis').hidden = type === 'count';
-    if (message.goal) qty.value = message.goal.quantity;
+    $('#title').textContent = TITLES[type];
+    $('#basis').hidden = type !== 'stockpile';
+    // 아이템 양산: no quantity (user 12-10)
+    qty.hidden = qtyLabel.hidden = type === 'mass';
+    qty.required = type !== 'mass';
+    if (message.goal?.quantity) qty.value = message.goal.quantity;
     const g = message.goal;
     if (g) choose(g.item in (items ?? {}) && type === 'stockpile' ? items[g.item].label : g.item, g);
     else if (type === 'stockpile') choose(items[Object.keys(items)[0]].label);
     else { current = null; render(); }
   }
-  if (message.type === 'scenario-picked') { choose(message.name); qty.focus(); }
+  if (message.type === 'scenario-picked') { choose(message.name); if (!qty.hidden) qty.focus(); }
+  if (message.type === 'scenario-estimate') showEstimate(message);
   if (message.type === 'scenario-error') status.textContent = message.message;
 });
 const openPicker = () => api.scenario('open-picker', { mode: type, selected: current?.legacy ? items[current.legacy].label : current?.name ?? null });
@@ -154,7 +203,7 @@ document.addEventListener('keydown', (event) => {
   event.preventDefault();
   api.scenario('cancel');
 });
-options.onchange = refreshDependencies;
+options.onchange = () => { refreshDependencies(); askEstimate(); };
 $('#cancel').onclick = () => api.scenario('cancel');
 $('#goal-form').onsubmit = (event) => {
   event.preventDefault();
@@ -166,8 +215,5 @@ $('#goal-form').onsubmit = (event) => {
         .map((field) => [field.name, field.value])) } });
     return;
   }
-  const goal = { type, item: current.name, method: current.method, quantity: qty.valueAsNumber,
-    options: window.goalTree.chosen(generic, ids) };
-  if (window.goalTree.recipesOf(ix, current.name, current.method).length > 1) goal.recipe = current.recipe ?? 0;
-  api.scenario('save-goal', { goal });
+  api.scenario('save-goal', { goal: chosenGoal() });
 };

@@ -608,7 +608,7 @@ async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip
   })()`), [5, true, true, true]);
   await goalPage("document.querySelector('#save').click()");
   await until(() => !editor.goalWindow(), 'goal was applied');
-  assert.match(await settingsPage("document.querySelector('#goal-list').textContent"), /강철괴 950개 비축/);
+  assert.match(await settingsPage("[...document.querySelectorAll('.goal-row .edit')].map((b) => b.title).join(' / ')"), /강철괴 950개 비축/);
   // 횟수 수행 (user 12-07): equipment can be picked; the quantity says 제작 횟수 / 채집 개수; looked at, then cancelled
   await settingsPage("document.querySelector('#count').click()");
   const countGoal = await until(() => editor.goalWindow()?.isVisible() && editor.goalWindow(), 'count goal card');
@@ -651,6 +651,56 @@ async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip
   await capture(countGoal, 'scenario-goal-count-gather');
   await countPage("document.querySelector('#cancel').click()");
   await until(() => !editor.goalWindow(), 'count goal cancelled');
+  // 아이템 양산 (user 12-10): no quantity, sub steps only, the 예상 줄 (the page test's fixed answer) leaving the goals
+  // before; the row sits in the end zone with its kind always shown; removed again before saving
+  await settingsPage("document.querySelector('#mass').click()");
+  const massGoal = await until(() => editor.goalWindow()?.isVisible() && editor.goalWindow(), 'mass goal card');
+  const massPage = (js) => massGoal.webContents.executeJavaScript(js);
+  assert.equal(await massPage("document.querySelector('#title').textContent"), '목표 설정 · 아이템 양산');
+  assert.deepEqual(await massPage("[document.querySelector('#quantity').hidden, document.querySelector('#basis').hidden, document.querySelector('#estimate').hidden]"),
+    [true, true, true]);
+  {
+    await massPage("document.querySelector('#item').click()");
+    const picker = await until(() => editor.pickerWindow()?.isVisible() && editor.pickerWindow(), 'picker for a mass goal');
+    const page = (js) => picker.webContents.executeJavaScript(js);
+    await until(() => page("document.querySelectorAll('#list .opt').length > 0"), 'mass picker list');
+    await page(`(() => { [...document.querySelectorAll('[role=tab]')].find((t) => t.firstChild.textContent === '무기').click();
+      const s = document.querySelector('#search'); s.value = '크레센트'; s.dispatchEvent(new Event('input', { bubbles: true }));
+      [...document.querySelectorAll('#list .opt')].find((r) => r.querySelector('.n').textContent === '크레센트 엣지소드S').click();
+      document.querySelector('#choose').click(); })()`);
+    await until(() => !editor.pickerWindow(), 'mass picker closed');
+  }
+  await until(() => massPage("document.querySelector('#item-name').textContent === '크레센트 엣지소드S'"), 'equipment in a mass goal');
+  const massOptions = await massPage("[...document.querySelectorAll('#options input')].map((i) => i.value)");
+  assert.ok(massOptions.includes('a:합금강괴') && massOptions.every((id) => /^[ca]:/.test(id)), massOptions.join(' '));
+  await massPage("document.querySelector('#options input').click()");
+  await until(() => massPage("document.querySelector('#estimate').textContent.startsWith('예상 약 12회')"), 'mass estimate');
+  assert.equal(await massPage("document.querySelector('#estimate').textContent"),
+    '예상 약 12회 · 날개 약 25개 · 가공 대기 약 6시간 · 앞 목표 재료는 빼고 계산먼저 떨어지는 재료: 철괴');
+  await capture(massGoal, 'scenario-goal-mass');
+  // the 0회 line (an answer as the main process would send it for an empty stock)
+  await massPage("showEstimate({ key: asked, result: { count: 0, short: '동 광석', wings: 0, hours: 0, before: true } })");
+  assert.equal(await massPage("document.querySelector('#estimate').textContent"),
+    '지금 재고로는 만들 수 없습니다먼저 떨어지는 재료: 동 광석 · 앞 목표가 만들면 실행 때 다시 셉니다');
+  await capture(massGoal, 'scenario-goal-mass-zero');
+  await massPage("document.querySelector('#save').click()");
+  await until(() => !editor.goalWindow(), 'mass goal applied');
+  assert.deepEqual(await settingsPage(`(() => {
+    const rows = [...document.querySelectorAll('.goal-row')];
+    const last = rows.at(-1);
+    const kind = last.querySelector('.kind');
+    const edit = last.querySelector('.edit');
+    // a long name: the name is cut, the kind still shows whole
+    last.querySelector('.item').textContent = '아주 긴 이름의 크레센트 엣지소드S 특별 한정판 장비 강화형';
+    const shown = kind.getBoundingClientRect().right <= edit.getBoundingClientRect().right + .5 && kind.scrollWidth <= kind.clientWidth + .5;
+    return [rows.length, last.classList.contains('mass'), !!last.querySelector('.pin'), kind.textContent, shown];
+  })()`), [2, true, true, '양산', true]);
+  await capture(editor.window(), 'scenario-settings-mass');
+  // the end zone: the stockpile goal cannot move below it
+  await settingsPage(`(() => { const move = document.querySelector('.goal-row .move');
+    move.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })); })()`);
+  assert.deepEqual(await settingsPage("[...document.querySelectorAll('.goal-row')].map((r) => r.classList.contains('mass'))"), [false, true]);
+  await settingsPage("document.querySelectorAll('.goal-row .remove')[1].click()");
   await settingsPage("document.querySelector('#save').click()");
   await until(() => scenarioPage("document.querySelector('#name').textContent === '강철괴 950 비축'"), 'overlay shows saved scenario');
   const scenarios = JSON.parse(fs.readFileSync(path.join(process.env.RELENTLESS_PAGE_TEST, 'overlay.json'), 'utf8')).scenarios;

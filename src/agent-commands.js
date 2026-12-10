@@ -148,7 +148,7 @@ function create(deps) {
       } },
     { name: 'scenario.save', kind: 'free', summary: '시나리오 추가 · 수정(편집 화면과 같은 검증)',
       args: [{ name: 'id', type: 'string', doc: '없으면 새로 만듦' }, { name: 'name', type: 'string', required: true },
-        { name: 'goals', type: 'string', required: true, doc: '[{ item, quantity, options:[id…], enabled?, gatherModes? }] — recipes 참고' },
+        { name: 'goals', type: 'string', required: true, doc: '[{ item, quantity, options:[id…], enabled?, gatherModes? }] — recipes 참고 · 아무 품목: { type: "stockpile"|"count", item, method, quantity, options:["c:"|"a:"|"g:"+이름] } · 양산: { type: "mass", item, method: "craft"|"alter", options:["c:"|"a:"+이름] } (수량 없음, 목록 끝)' },
         { name: 'select', type: 'bool', doc: '저장하고 선택' }],
       returns: '{ id, name, goals }',
       handler: (args) => {

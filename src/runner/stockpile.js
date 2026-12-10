@@ -6,6 +6,7 @@
 'use strict';
 
 const QUEUE_LIMIT = 7;
+const MASS_LIMIT = 1000000;      // 아이템 양산: counts looked at, at most (a recipe always takes something - never reached)
 
 const PRODUCTS = {
   steel: ['강철괴', { coal: '석탄', iron: '철괴', 'iron-ore': '철 광석' }],
@@ -111,12 +112,15 @@ class Plan {
     this.counted = new Map();       // 횟수 수행 goals: name -> method; the runner's tally stands in for the stock
     this.per = new Map();           // 횟수 수행 goals: name -> units of one count (per_work for crafts and works, 1 gathered)
     this.earlier = new Map();       // 횟수 수행 goals: name -> what the runs before did, in units
+    this.mass = null;               // 아이템 양산 (user 12-10): its product - counted as 횟수 수행, its target set by remeasure()
     for (const goal of this.goals) {
       const [name, options] = productOf(goal);
+      const counts = goal.type === 'count' || goal.type === 'mass';
+      if (goal.type === 'mass') this.mass = name;
       // a count goal is in units of the product: crafts / works x per_work, items gathered
-      const per = goal.type === 'count' && goal.method !== 'gather' ? R[name]?.per_work ?? 1 : 1;
-      this.targets.set(name, Math.max(this.targets.get(name) ?? 0, goal.quantity * per));
-      if (goal.type === 'count') {
+      const per = counts && goal.method !== 'gather' ? R[name]?.per_work ?? 1 : 1;
+      this.targets.set(name, Math.max(this.targets.get(name) ?? 0, (goal.type === 'mass' ? goal.done ?? 0 : goal.quantity) * per));
+      if (counts) {
         this.counted.set(name, goal.method);
         this.per.set(name, per);
         this.earlier.set(name, Math.max(this.earlier.get(name) ?? 0, (goal.done ?? 0) * per));
@@ -152,6 +156,75 @@ class Plan {
     if (this.gatherModes.size) for (const name of sourceProducts) for (const n of this.alterInputs(name)) sourceProducts.add(n);
     this.sourceOrder = this.producerOrder(sourceProducts);
     this.rawInputs = new Set(this.sourceOrder.flatMap((name) => Object.keys(R[name].inputs)));
+    // the list's order decides who gets a short material (user 12-10): each goal alone, for allocation()
+    this.parts = goals.length > 1 ? goals.map((goal) => new Plan([goal], recipes)) : null;
+    this.alloc = null;
+    this.heldBack = null;
+  }
+
+  // what each goal may use, in list order (user 12-10): goal k gets what goals 1..k-1 leave - their whole remaining need
+  // (sub steps and raw materials; a stockpile target held as it is, a count goal its counts left x its recipe). Works under
+  // way count as held. -> [{ needed, left }] per goal, or null for a single goal
+  allocation(stock, usable, works) {
+    if (!this.parts) return null;
+    const key = this.alloc?.key;
+    if (key && key[0] === stock && key[1] === usable && key[2] === works) return this.alloc.value;
+    let left = usable.plus(this.counts(works));
+    const value = [];
+    for (const part of this.parts) {
+      // the stock as this goal sees it: what is locked stays locked, the rest is what the goals before left
+      const view = new Counter();
+      for (const name of new Set([...stock.keys(), ...left.keys()])) view.set(name, Math.max(0, stock.get(name) - usable.get(name)) + left.get(name));
+      const [needed] = part.needs(view, left, []);
+      const { requirements } = part.lastNeeds;
+      value.push({ needed, left });
+      const next = new Counter(left);
+      for (const [m, n] of requirements) next.set(m, Math.max(0, next.get(m) - n));
+      for (const [name, count] of needed) if (!part.targets.has(name)) next.add(name, count * part.recipes[name].per_work);
+      for (const [name, target] of part.targets) if (!part.counted.has(name)) next.set(name, Math.max(0, next.get(name) - target));
+      left = next;
+    }
+    value.left = left;
+    this.alloc = { key: [stock, usable, works], value };
+    return value;
+  }
+
+  // how many of name's crafts / works the list's order allows now (at most wanted): what the goals needing it may each
+  // make from what is theirs; a step it holds back is kept in heldBack (the run's 앞 목표 words)
+  allowedCount(name, wanted, stock, usable, works) {
+    const alloc = this.allocation(stock, usable, works);
+    if (!alloc) return wanted;
+    // a craft waits for a goal's whole part ("crafting waits for the whole goal deficit"), goal by goal in order; a work
+    // goes one at a time
+    const whole = this.crafts.has(name);
+    let allowed = 0;
+    for (const { needed, left } of alloc) {
+      const n = needed.get(name);
+      if (!n) continue;
+      const fits = Math.min(n, ...Object.entries(this.recipes[name].inputs).map(([m, per]) => floorDiv(left.get(m), per)));
+      if (whole && fits < n) break;
+      allowed += fits;
+    }
+    if (whole && allowed && allowed < wanted) this.partial = name;
+    if (allowed < Math.min(wanted, 1) && this.canMake(name, 1, stock, usable)) this.heldBack = name;
+    return Math.min(wanted, allowed);
+  }
+
+  // what the goals keep, all of them (user 12-10: a 양산 phase runs around it, reached or not): usable - what they leave
+  kept(stock, usable, works) {
+    const left = this.parts ? this.allocation(stock, usable, works).left : this.alone(stock, usable, works);
+    const held = new Counter();
+    for (const [name, n] of usable) if (n - left.get(name) > 0) held.set(name, n - left.get(name));
+    return held;
+  }
+
+  alone(stock, usable, works) {
+    this.needs(stock, usable, works);
+    const { requirements } = this.lastNeeds;
+    const left = new Counter(usable);
+    for (const [m, n] of requirements) left.set(m, Math.max(0, left.get(m) - n));
+    for (const [name, target] of this.targets) if (!this.counted.has(name)) left.set(name, Math.max(0, left.get(name) - target));
+    return left;
   }
 
   alterInputs(name) {
@@ -223,6 +296,7 @@ class Plan {
       needed.set(name, batches(required - usable.get(name) - pending.get(name), recipe.per_work));
       for (const [material, count] of Object.entries(recipe.inputs)) requirements.add(material, count * needed.get(name));
     }
+    this.lastNeeds = { requirements, pending, made: new Set(order.filter((n) => enabled.has(n))) };
     const shortage = new Map();
     for (const name of scavenged) {
       if (requirements.get(name) > usable.get(name) + pending.get(name)) shortage.set(name, requirements.get(name) - usable.get(name) - pending.get(name));
@@ -257,6 +331,79 @@ class Plan {
     return [shortage, modes, missing, spare];
   }
 
+  // 아이템 양산 (user 12-10): what the stock (with the works under way) makes on top of what is done - the most whole
+  // counts with nothing short, gathering left out; the sub crafts and works the goal checked are made, for those counts
+  // only. -> { count, short: the material that runs out first, or null }. stock / usable read the product as done.
+  capacity(stock, usable, works) {
+    const name = this.mass;
+    const per = this.per.get(name);
+    const saved = this.targets.get(name);
+    const base = stock.get(name);
+    const shortAt = (k) => {
+      this.targets.set(name, base + k * per);
+      try {
+        this.needs(stock, usable, works);
+        const { requirements, pending, made } = this.lastNeeds;
+        const short = new Map();
+        for (const [m, required] of requirements) {
+          const held = usable.get(m) + pending.get(m);
+          if (!made.has(m) && required > held) short.set(m, held / required);
+        }
+        return short;
+      } finally {
+        this.targets.set(name, saved);
+      }
+    };
+    let low = 0;
+    let high = 1;
+    while (high <= MASS_LIMIT && !shortAt(high).size) { low = high; high *= 2; }
+    if (high > MASS_LIMIT) return { count: low, short: null };
+    while (high - low > 1) {
+      const middle = floorDiv(high + low, 2);
+      if (shortAt(middle).size) high = middle;
+      else low = middle;
+    }
+    const short = minBy(shortAt(high).entries(), ([m, ratio]) => [ratio, m]);
+    return { count: low, short: short[0] };
+  }
+
+  // the 양산 target from the stock now: done + capacity -> the capacity
+  remeasure(stock, usable, works) {
+    const found = this.capacity(stock, usable, works);
+    this.targets.set(this.mass, stock.get(this.mass) + found.count * this.per.get(this.mass));
+    this.found = found;
+    return found;
+  }
+
+  // the calls and hours the 양산 target takes from here (the goal window's 예상 줄): a craft step is one call, a 가공 work
+  // one call each; a facility does its works one after another - the longest facility's sum
+  effort(stock, usable, works) {
+    const [needed] = this.needs(stock, usable, works);
+    let calls = 0;
+    const seconds = new Map();
+    for (const [name, count] of needed) {
+      if (!count) continue;
+      const recipe = this.recipes[name];
+      if (recipe.kind === 'craft' || this.crafts.has(name)) { calls += 1; continue; }
+      calls += count;
+      seconds.set(recipe.facility, (seconds.get(recipe.facility) ?? 0) + count * this.workSeconds(name));
+    }
+    return { calls, seconds: Math.max(0, ...seconds.values()) };
+  }
+
+  // what is left after the 양산 target is made (the next 양산 goal's estimate starts there): the inputs it takes are
+  // gone, the steps it makes add their whole batches
+  after(stock, usable, works) {
+    const [needed] = this.needs(stock, usable, works);
+    const { requirements, pending } = this.lastNeeds;
+    const left = [new Counter(stock).plus(pending), new Counter(usable).plus(pending)];
+    for (const counter of left) {
+      for (const [m, n] of requirements) counter.set(m, Math.max(0, counter.get(m) - n));
+      for (const [name, count] of needed) if (name !== this.mass) counter.add(name, count * this.recipes[name].per_work);
+    }
+    return left;
+  }
+
   reserve(name, stock, usable, multiplier = 1) {
     const locked = stock.get(name) - usable.get(name);
     return Math.max(0, (this.targets.get(name) ?? 0) * multiplier - locked);
@@ -268,7 +415,8 @@ class Plan {
 
   candidates(facility, stock, usable, works) {
     const [needed] = this.needs(stock, usable, works);
-    const names = [...needed].filter(([name, count]) => count && this.recipes[name].facility === facility && this.canMake(name, 1, stock, usable)).map(([n]) => n);
+    const names = [...needed].filter(([name, count]) => count && this.recipes[name].facility === facility && this.canMake(name, 1, stock, usable) &&
+      this.allowedCount(name, 1, stock, usable, works) > 0).map(([n]) => n);
     return sortBy(names, (name) => [-this.workSeconds(name), name]);
   }
 
@@ -277,7 +425,10 @@ class Plan {
   readyCrafts(stock, usable, works) {
     const [needed] = this.needs(stock, usable, works);
     const out = new Map();
-    for (const name of sorted(this.crafts)) if (needed.get(name) && this.canMake(name, needed.get(name), stock, usable)) out.set(name, needed.get(name));
+    for (const name of sorted(this.crafts)) {
+      const count = needed.get(name) && this.allowedCount(name, needed.get(name), stock, usable, works);
+      if (count && this.canMake(name, count, stock, usable)) out.set(name, count);
+    }
     return out;
   }
 
@@ -285,6 +436,8 @@ class Plan {
 
   async next(stock, usable, works, alterable, gatherable, filling = false, craftable = null, atColhen = false, gatheringActive = false) {
     if ([...this.targets].every(([name, count]) => stock.get(name) >= count)) return Action('done');
+    this.heldBack = null;
+    this.partial = null;           // a craft of the first goals' parts only (allowedCount)
     let running = false;
     let fallback = null;
     const queued = {};
@@ -484,7 +637,10 @@ class Plan {
     const per = this.per.get(name);
     const n = (value) => value.toLocaleString('en-US');
     const unit = this.counted.get(name) === 'gather' ? '개' : '회';
-    return `${name} (${n(Math.floor(stock.get(name) / per))}/${n(this.targets.get(name) / per)}${unit}) ${label}`;
+    // 아이템 양산 (user 12-10): "(5/약 12회) 양산" - the count moves as the stock is measured again
+    const mass = name === this.mass;
+    const goal = `${mass ? '약 ' : ''}${n(this.targets.get(name) / per)}`;
+    return `${name} (${n(Math.floor(stock.get(name) / per))}/${goal}${unit}) ${mass && ['제작', '가공'].includes(label) ? '양산' : label}`;
   }
 
   // The tooltip's path from a goal down to what runs now (user 12-05): a goal line says (held/goal), a material on the

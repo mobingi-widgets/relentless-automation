@@ -80,6 +80,7 @@ function defaults() {
 // count what the run itself does: crafts made, 가공 works registered, items gathered - no stock reading, so they work for
 // equipment too (the stock read cannot see equipment).
 const COUNT = 'count';
+const MASS = 'mass';
 const METHODS = ['craft', 'alter', 'gather'];
 const OPTION = /^[cag]:\S/u;
 const MAX_NAME = 60;
@@ -89,6 +90,30 @@ const isName = (name) => typeof name === 'string' && name.length <= MAX_NAME && 
 // name -> [methods, equip] of src/catalog.json, read when first needed
 let known = null;
 const catalogRow = (name) => (known ??= new Map(require('./catalog.json').items.map((row) => [row[0], [row[1], row[4]]]))).get(name);
+
+// 아이템 양산 (MASS, user 12-10): make as many as the stock allows - no quantity, no gathering (options "c:" / "a:" only),
+// done counted as 횟수 수행. Always at the end of a scenario's list (validate moves them there), several allowed, run in
+// list order (each from what the ones before left).
+// On disk (stored) a mass goal is a disabled 1-count goal with the real values beside it, so an older version (1.9.0,
+// which throws on a type it does not know and then keeps its default scenarios) still reads the whole list - it shows
+// "<item> 1회 제작" unchecked; if it saves, the mass fields are dropped and the line stays a disabled count goal.
+function massGoal(input) {
+  if (!isName(input.item) || Object.hasOwn(ITEMS, input.item) || !['craft', 'alter'].includes(input.method) || !Array.isArray(input.options)) {
+    throw new Error('양산할 아이템을 고르세요.');
+  }
+  const row = catalogRow(input.item);
+  if (!row || !row[0].includes(input.method[0])) throw new Error(`${input.item}: 이 방식으로 만들 수 없는 아이템입니다.`);
+  const options = [...new Set(input.options.filter((o) => typeof o === 'string' && /^[ca]:\S/u.test(o) && isName(o.slice(2))))];
+  const recipe = Number.isSafeInteger(input.recipe) && input.recipe > 0 && input.recipe < 100 ? input.recipe : 0;
+  const done = input.type === MASS ? input.done : input.massDone;
+  const off = input.type === MASS ? input.enabled === false : input.massOff === true;
+  return { type: MASS, item: input.item, method: input.method, options, ...(recipe && { recipe }),
+    ...(Number.isSafeInteger(done) && done > 0 && { done }), ...(off && { enabled: false }) };
+}
+
+const stored = (state) => ({ ...state, entries: state.entries.map((entry) => ({ ...entry, goals: entry.goals.map((g) => (g.type !== MASS ? g
+  : { type: COUNT, mass: true, item: g.item, method: g.method, quantity: 1, options: g.options, ...(g.recipe && { recipe: g.recipe }),
+    enabled: false, ...(g.done && { massDone: g.done }), ...(g.enabled === false && { massOff: true }) })) })) });
 
 function anyItem(input) {
   if (![STOCK, COUNT].includes(input?.type) || !isName(input.item) || Object.hasOwn(ITEMS, input.item) || !METHODS.includes(input.method) ||
@@ -107,15 +132,20 @@ function anyItem(input) {
     ...(recipe && { recipe }), ...(done && { done }), ...(input.enabled === false && { enabled: false }) };
 }
 
-// the goal list's line (and the agent channel's label)
-function label(goal) {
-  const n = goal.quantity.toLocaleString('ko-KR');
+// the goal list's line in two parts (user 12-10: a long name is cut, the kind - "양산", "800개 비축", … - always shows)
+function labelParts(goal) {
   const name = ITEMS[goal.item]?.label ?? goal.item;
-  if (goal.type !== COUNT) return `${name} ${n}개 비축`;
-  return goal.method === 'gather' ? `${name} ${n}개 채집` : `${name} ${n}회 ${goal.method === 'craft' ? '제작' : '가공'}`;
+  if (goal.type === MASS) return [name, '양산'];
+  const n = goal.quantity.toLocaleString('ko-KR');
+  if (goal.type !== COUNT) return [name, `${n}개 비축`];
+  return [name, goal.method === 'gather' ? `${n}개 채집` : `${n}회 ${goal.method === 'craft' ? '제작' : '가공'}`];
 }
 
+// the goal list's line (and the agent channel's label)
+const label = (goal) => labelParts(goal).join(' ');
+
 function goal(input) {
+  if (input?.type === MASS || (input?.type === COUNT && input.mass === true)) return massGoal(input);
   if (input?.type === COUNT || (input?.type === STOCK && !Object.hasOwn(ITEMS, input?.item ?? ''))) return anyItem(input);
   if (input?.type !== STOCK || !Object.hasOwn(ITEMS, input.item) ||
       !Number.isSafeInteger(input.quantity) || input.quantity < 1 || !Array.isArray(input.options)) {
@@ -145,7 +175,9 @@ function validate(input) {
     ids.add(entry.id);
     const name = typeof entry.name === 'string' ? entry.name.trim() : '';
     if (!name || !Array.isArray(entry.goals) || !entry.goals.length) throw new Error('각 시나리오에 이름과 목표를 하나 이상 설정하세요.');
-    return { id: entry.id, name, goals: entry.goals.map(goal) };
+    const goals = entry.goals.map(goal);
+    // 양산 goals at the end, in their own order (user 12-10)
+    return { id: entry.id, name, goals: [...goals.filter((g) => g.type !== MASS), ...goals.filter((g) => g.type === MASS)] };
   });
   if (!ids.has(input.selected)) throw new Error('사용할 시나리오를 선택하세요.');
   return { selected: input.selected, entries };
@@ -153,4 +185,4 @@ function validate(input) {
 
 const activeGoals = (entry) => entry?.goals.filter((goal) => goal.enabled !== false) ?? [];
 
-module.exports = { STOCK, COUNT, METHODS, ITEMS, defaults, goal, label, validate, activeGoals };
+module.exports = { STOCK, COUNT, MASS, METHODS, ITEMS, defaults, goal, label, labelParts, validate, stored, activeGoals };

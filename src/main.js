@@ -247,15 +247,18 @@ function keepCounts(counts) {
   if (!id || !Array.isArray(counts)) return;
   let changed = false;
   const entries = scenarios.entries.map((entry) => (entry.id !== id ? entry : { ...entry, goals: entry.goals.map((goal) => {
-    const said = goal.type === scenarioModel.COUNT && goal.enabled !== false && counts.find((c) => c.item === goal.item && c.method === goal.method);
+    // 아이템 양산 (user 12-10) counts the same way, said with mass: true
+    const mass = goal.type === scenarioModel.MASS;
+    const said = (mass || goal.type === scenarioModel.COUNT) && goal.enabled !== false &&
+      counts.find((c) => c.item === goal.item && c.method === goal.method && !!c.mass === mass);
     if (!said || !Number.isSafeInteger(said.done)) return goal;
-    const done = Math.min(goal.quantity, Math.max(0, said.done));
+    const done = mass ? Math.max(0, said.done) : Math.min(goal.quantity, Math.max(0, said.done));
     if ((goal.done ?? 0) === done) return goal;
     changed = true;
     const { done: _, ...rest } = goal;
     return done ? { ...rest, done } : rest;
   }) }));
-  if (changed) { scenarios = { ...scenarios, entries }; saveCfg({ scenarios }); }      // not saveScenarios: the run goes on
+  if (changed) { scenarios = { ...scenarios, entries }; saveCfg({ scenarios: scenarioModel.stored(scenarios) }); }      // not saveScenarios: the run goes on
 }
 
 // a run from the 실행 확인 dialog (by null) or the agent channel (by = the agent's name): the same start, and an agent's
@@ -321,8 +324,21 @@ async function wingBalance() {
   return row.Amount;
 }
 
+// a 아이템 양산 goal's 예상 줄 (user 12-10): free reads only (the stock, the works, the craft recipes); the page test a
+// fixed answer. A refusal / no game -> the Korean words (runner/words.js)
+async function massEstimate(goal, before) {
+  if (pageTest) return { count: 12, short: '철괴', wings: 25, hours: 6, before: before.length > 0 };
+  const { estimateMass, End } = require('./runner/runner');
+  try {
+    return await estimateMass(require('./runner/connector').create(), require('./runner/recipes.json'), goal, before);
+  } catch (error) {
+    if (error instanceof End) throw error;
+    throw new Error(require('./runner/words').failure(error).text);
+  }
+}
+
 function saveScenarios(next) {
-  saveCfg({ scenarios: next });
+  saveCfg({ scenarios: scenarioModel.stored(next) });      // 양산 goals in the form an older version reads (scenario-model.js)
   scenarios = next;
   setActive(false);
   scenario.publish({ type: 'scenario-name', name: scenarioName() });
@@ -666,7 +682,7 @@ async function start() {
   await createWindow(keys, refocus);
   scenario = await scenarioWindow.create({ overlay: win, name: scenarioName(), title: `${NAME} — 시나리오`,
     webPreferences, under: keepToastsAndDialogsOnTop });
-  editor = scenarioSettings.create({ overlay: win, gameRect, webPreferences, scale, read: () => scenarios, save: saveScenarios,
+  editor = scenarioSettings.create({ overlay: win, gameRect, webPreferences, scale, read: () => scenarios, save: saveScenarios, estimate: massEstimate,
     start: (goals, budget) => { startRun(selectedScenario(), goals, budget, null); } });
   startWebhooks();
   toast = toastUi.create({ title: NAME, source: NAME, gameRect, gameVisible: () => !!gameRect(), zoom: scale,

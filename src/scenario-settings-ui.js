@@ -13,7 +13,8 @@ const preferred = () => Object.fromEntries(Object.entries(require('./runner/reci
   .filter(([, recipe]) => recipe.work).map(([product, recipe]) => [product, recipe.work]));
 const RUN_BUDGET = { initial: 1000, max: 10000, step: 5 };
 
-function create({ overlay, gameRect, webPreferences, scale, read, save, start }) {
+// estimate(goal, before) -> { count, short, wings, hours, before } of a 아이템 양산 goal (main.js: free reads only)
+function create({ overlay, gameRect, webPreferences, scale, read, save, start, estimate = null }) {
   let editor, goal, confirm, picker, goalIndex, runGoals;
   const send = (win, type, payload) => win?.webContents.send('widget-state', { type, ...payload });
   const layouts = new WeakMap();
@@ -86,15 +87,19 @@ function create({ overlay, gameRect, webPreferences, scale, read, save, start })
       try { existing = model.goal(input.goal); } catch { return; }
     }
     goalIndex = index;
-    goal = openCard({ title: '목표 설정', file: 'scenario-goal.html', parent: editor, width: 440, height: 426,
-      payload: { items: model.ITEMS, goal: existing, goalType: existing?.type ?? (input?.type === model.COUNT ? model.COUNT : model.STOCK),
+    // the goals that run before (a 양산 goal's estimate leaves their materials - user 12-10)
+    const before = (Array.isArray(input?.before) ? input.before : []).flatMap((g) => { try { return [model.goal(g)]; } catch { return []; } });
+    const goalType = existing?.type ?? ([model.COUNT, model.MASS].includes(input?.type) ? input.type : model.STOCK);
+    goal = openCard({ title: '목표 설정', file: 'scenario-goal.html', parent: editor, width: 440, height: goalType === model.MASS ? 470 : 426,
+      payload: { items: model.ITEMS, goal: existing, goalType, before,
         catalog: { ...catalog(), prefer: preferred() } }, closed: () => { goal = null; if (picker) picker.close(); } });
   }
 
   // 아이템 선택 (user 12-07): a card over the goal card, as the goal card over the settings
   function openPicker(input) {
     if (picker) { picker.focus(); return; }
-    const mode = input?.mode === model.COUNT ? 'count' : 'stockpile';
+    // 아이템 양산 picks as 횟수 수행 does: equipment too (user 12-10)
+    const mode = [model.COUNT, model.MASS].includes(input?.mode) ? 'count' : 'stockpile';
     const selected = typeof input?.selected === 'string' ? input.selected : null;
     const { items, grades } = catalog();
     picker = openCard({ title: '아이템 선택', file: 'item-picker.html', parent: goal, width: 500, height: 520,
@@ -123,6 +128,17 @@ function create({ overlay, gameRect, webPreferences, scale, read, save, start })
       if (picker) return;
       if (action === 'cancel') goal.close();
       if (action === 'open-picker') openPicker(input);
+      if (action === 'estimate' && Number.isSafeInteger(input?.key)) {
+        const window = goal;
+        const answer = (data) => { if (!window.isDestroyed()) send(window, 'scenario-estimate', { key: input.key, ...data }); };
+        let value;
+        try {
+          value = model.goal(input.goal);
+          if (value.type !== model.MASS || !estimate) throw new Error('예상을 셀 수 없습니다.');
+        } catch (error) { answer({ error: error.message }); return; }
+        const before = (Array.isArray(input.before) ? input.before : []).flatMap((g) => { try { return [model.goal(g)]; } catch { return []; } });
+        estimate(value, before).then((result) => answer({ result }), (error) => answer({ error: error.message }));
+      }
       if (action === 'save-goal') {
         try {
           const value = model.goal(input.goal);
