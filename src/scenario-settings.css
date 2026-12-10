@@ -92,3 +92,7 @@ h2, legend { font-size: 14px; font-weight: 700; margin: 0; color: #fff; }
 .estimate b { color: #fff; }
 .estimate .why { display: block; color: #aeb8c5; font-size: 12px; margin-top: 2px; }
 .estimate.zero b { color: #f2b25c; }
+#empty { display: flex; flex-direction: column; gap: 6px; }
+#empty[hidden] { display: none; }
+#empty .example { text-align: left; }
+#goals:has(#empty:not([hidden])) #goal-list { display: none; }

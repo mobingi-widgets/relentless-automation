@@ -13,7 +13,9 @@ const duplicate = document.querySelector('#duplicate');
 const removeScenario = document.querySelector('#delete');
 const stockType = 'application/x-relentless-stockpile';
 const goalType = 'application/x-relentless-goal';
-let current, items;
+let current, items, examples = [];
+const empty = document.querySelector('#empty');
+const dropHint = document.querySelector('#drop-hint');
 let draggedGoal, dropRow;
 
 const selected = () => current.entries.find((entry) => entry.id === current.selected);
@@ -146,12 +148,15 @@ function render() {
   name.value = entry?.name ?? '';
   name.disabled = duplicate.disabled = removeScenario.disabled = !entry;
   for (const template of templates) template.disabled = !entry;
+  // no scenario yet (a new install, user 12-10): say so and offer the examples
+  empty.hidden = !!entry;
+  dropHint.hidden = !entry;
   renderGoals();
   status.textContent = '';
 }
 
 api.onFeed((message) => {
-  if (message.type === 'scenario-init') { current = message.state; items = message.items; render(); }
+  if (message.type === 'scenario-init') { current = message.state; items = message.items; examples = message.examples ?? []; renderExamples(); render(); }
   if (message.type === 'scenario-goal') {
     if (message.index === null) {
       // a new goal goes to the end of its zone: 양산 at the very end, any other before the first 양산
@@ -175,6 +180,23 @@ document.addEventListener('keydown', (event) => {
   if (!picker.cancelSearch()) api.scenario('cancel');
 });
 name.oninput = () => { selected().name = name.value; renderOptions(); };
+function renderExamples() {
+  empty.querySelectorAll('.example').forEach((button) => button.remove());
+  for (const example of examples) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'example ghost';
+    button.textContent = `예시: ${example.name}`;
+    button.onclick = () => {
+      const entry = structuredClone(example);
+      if (current.entries.some((other) => other.id === entry.id)) entry.id = crypto.randomUUID();
+      current.entries.push(entry);
+      current.selected = entry.id;
+      render();
+    };
+    empty.append(button);
+  }
+}
 document.querySelector('#new').onclick = () => {
   current.selected = crypto.randomUUID();
   current.entries.push({ id: current.selected, name: '', goals: [] });

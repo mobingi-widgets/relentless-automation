@@ -2,12 +2,16 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { activeGoals, defaults, goal, validate } = require('../src/scenario-model');
+const { activeGoals, defaults, examples, legacyDefaults, goal, validate } = require('../src/scenario-model');
 
-test('both example scenarios are valid and the steel scenario starts selected', () => {
-  const initial = defaults();
-  assert.deepEqual(validate(initial), initial);
-  assert.equal(initial.entries.find((entry) => entry.id === initial.selected).name, '강철괴 800 비축');
+test('a new install starts with no scenario; the examples stay valid for older settings that never saved', () => {
+  assert.deepEqual(validate(defaults()), { selected: null, entries: [] });
+  assert.deepEqual(examples().map((entry) => entry.name), ['강철괴 800 비축', '옷감+ 72개 비축']);
+  const legacy = legacyDefaults();
+  assert.deepEqual(validate(legacy), legacy);
+  assert.equal(legacy.entries.find((entry) => entry.id === legacy.selected).name, '강철괴 800 비축');
+  examples()[0].name = 'changed';
+  assert.equal(examples()[0].name, '강철괴 800 비축', 'a fresh copy each time');
 });
 
 test('goal quantities are positive integers and options belong to the item and enabled parent', () => {
@@ -16,7 +20,7 @@ test('goal quantities are positive integers and options belong to the item and e
   assert.deepEqual(goal({ ...steel, options: [...steel.options, 'iron'] }).options, ['coal', 'iron', 'iron-ore']);
   assert.throws(() => goal({ ...steel, quantity: 0 }));
   assert.throws(() => goal({ ...steel, quantity: 7.5 }));
-  assert.throws(() => validate({ ...defaults(), selected: 'missing' }));
+  assert.throws(() => validate({ ...legacyDefaults(), selected: 'missing' }));
 });
 
 test('gathering modes survive saving for selected materials only', () => {
@@ -43,7 +47,7 @@ test('advanced goals require the full parent chain and keep hide gathering disab
 });
 
 test('unchecked goals stay in the scenario but are excluded from runs', () => {
-  const state = defaults();
+  const state = legacyDefaults();
   const entry = state.entries[0];
   entry.goals.push({ ...entry.goals[0], item: 'wood-plus', enabled: false });
   const saved = validate(state).entries[0];

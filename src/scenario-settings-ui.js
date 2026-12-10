@@ -65,7 +65,7 @@ function create({ overlay, gameRect, webPreferences, scale, read, save, start, e
     if (confirm) { confirm.focus(); return; }
     if (editor) { (goal || editor).focus(); return; }
     editor = openCard({ title: '시나리오 설정', file: 'scenario-settings.html', parent: overlay,
-      width: 590, height: 540, payload: { state: read(), items: model.ITEMS }, closed: () => { editor = null; } });
+      width: 590, height: 540, payload: { state: read(), items: model.ITEMS, examples: model.examples() }, closed: () => { editor = null; } });
   }
 
   function openRun(entry) {

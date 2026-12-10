@@ -49,7 +49,8 @@ async function capture(window, name) {
   fs.writeFileSync(path.join(process.env.RELENTLESS_CAPTURE, `${name}.png`), image.toPNG());
 }
 
-async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip, scenario, editor, webhooks, createTray, scenarioStatus, logEntries, setCliMissing }) {
+async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip, scenario, editor, webhooks, createTray, scenarioStatus, logEntries, setCliMissing,
+  saveScenarios, legacyScenarios }) {
   const devPreview = path.basename(process.env.RELENTLESS_CAPTURE) === 'dev-preview';
   class TestTray extends EventEmitter {
     constructor(image) { super(); assert.equal(image.isEmpty(), false); }
@@ -79,6 +80,49 @@ async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip
     assert.ok(Math.abs(overlap - 9) <= 1, `scenario overlap: ${overlap}px`);
     return side;
   };
+  // first use (user 12-10): a new install has no scenario; a rest on the widget says what a click does, and the click
+  // opens the settings window, whose empty list offers the two examples
+  const tipText = async () => {
+    const window = lockTip();
+    return window?.isVisible() ? window.webContents.executeJavaScript('document.querySelector("#tip").textContent') : null;
+  };
+  assert.deepEqual(cfg().scenarios, undefined);
+  assert.equal(await scenarioPage("document.querySelector('#name').textContent"), '');
+  await capture(scenario, 'firstuse-scenario');
+  const home = win.getBounds();
+  cursor({ x: home.x + home.width / 2, y: home.y + home.width / 2 });
+  await until(async () => await tipText() === '클릭 시나리오 설정 · 우클릭 메뉴', 'idle tooltip with nothing to run');
+  await capture(lockTip(), 'firstuse-tip');
+  const firstClick = (type) => win.webContents.sendInputEvent({ type, x: home.width / 2, y: home.width / 2, button: 'left', clickCount: 1 });
+  firstClick('mouseDown');
+  firstClick('mouseUp');
+  const firstSettings = await until(() => editor.window()?.isVisible() && editor.window(), 'a click with nothing to run opens the settings');
+  const firstPage = (js) => firstSettings.webContents.executeJavaScript(js);
+  await until(() => firstPage("!!document.querySelector('#empty') && !document.querySelector('#empty').hidden"), 'empty settings');
+  assert.equal(await tipText(), null, 'the tooltip goes with the click');
+  assert.deepEqual(await firstPage("[...document.querySelectorAll('#empty .example')].map((b) => b.textContent)"),
+    ['예시: 강철괴 800 비축', '예시: 옷감+ 72개 비축']);
+  assert.equal(await firstPage("document.querySelector('#drop-hint').hidden"), true);
+  await capture(firstSettings, 'firstuse-settings');
+  await firstPage("document.querySelector('#empty .example').click()");
+  assert.deepEqual(await firstPage("[document.querySelector('#name').value, document.querySelector('#empty').hidden, document.querySelectorAll('.goal-row').length]"),
+    ['강철괴 800 비축', true, 1]);
+  await capture(firstSettings, 'firstuse-example');
+  await firstPage("document.querySelector('#cancel').click()");
+  await until(() => !editor.window(), 'first-use settings closed');
+  assert.deepEqual(cfg().scenarios, undefined, 'cancel keeps the empty start');
+  saveScenarios(legacyScenarios());
+  await until(() => scenarioPage("document.querySelector('#name').textContent === '강철괴 800 비축'"), 'examples saved');
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  assert.equal(await tipText(), null, 'no tooltip again until the cursor leaves the widget');
+  cursor({ x: home.x - 400, y: home.y - 400 });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  cursor({ x: home.x + home.width / 2, y: home.y + home.width / 2 });
+  await until(async () => await tipText() === '클릭 실행 · 우클릭 메뉴', 'idle tooltip with goals');
+  await capture(lockTip(), 'idle-tip');
+  cursor({ x: home.x - 400, y: home.y - 400 });
+  await until(async () => await tipText() === null, 'idle tooltip leaves with the cursor');
+
   assert.equal(win.isFocusable(), false);
   assert.equal(scenario.isFocusable(), false);
   assert.equal(sideOfScenario(), 'left');
@@ -259,7 +303,7 @@ async function run({ win, lock, dock, cfg, cursor, setGame, menu, toast, lockTip
   assert.deepEqual(win.getBounds(), initialBounds);
   await new Promise((resolve) => setTimeout(resolve, 300));
   await capture(win, 'locked');
-  assert.equal(lockTip(), undefined, 'a stationary lock does not open a tooltip');
+  assert.ok(!lockTip()?.isVisible(), 'a stationary lock does not open a tooltip');
   const mid = { x: initialBounds.x + center, y: initialBounds.y + center };
   const started = Date.now();
   const swing = (offset, index) => {

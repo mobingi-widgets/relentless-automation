@@ -176,9 +176,11 @@ function toggleActivity() {
     return;
   }
   if (runner.busy()) return;
-  if (pageTest) startPreview();
-  else if (scenarioModel.activeGoals(selectedScenario()).length) editor.openRun(selectedScenario());
-  else notify({ text: '시나리오 설정에서 실행할 목표를 선택해 주세요.', level: 'action' });
+  idleQuiet = true;
+  // nothing to run: the settings window itself (user 12-10, was a toast "시나리오 설정에서 … 선택해 주세요")
+  if (!scenarioModel.activeGoals(selectedScenario()).length) { showTip(null); editor.open(); }
+  else if (pageTest) startPreview();
+  else editor.openRun(selectedScenario());
 }
 
 function startPreview() {
@@ -485,12 +487,23 @@ function retryTip(now = Date.now()) {
   return `다음 시도 ${when} 뒤 · ${retrying.tries}회째`;
 }
 
+// idle: what a click does, right away (user 12-10 - newcomers did not find the right click)
+let idleShown = false;
+let idleQuiet = false;            // a click on the widget: no idle tooltip until the cursor leaves it
+const idleTip = () => (scenarioModel.activeGoals(selectedScenario()).length ? '클릭 실행 · 우클릭 메뉴' : '클릭 시나리오 설정 · 우클릭 메뉴');
 function sampleWorkTip(point) {
-  if (!active) return;
   const { x, y, width, height } = win.getBounds();
-  const overWidget = point.x >= x && point.x < x + width && point.y >= y && point.y < y + Math.min(width, height);
+  const overWidget = !!point && point.x >= x && point.x < x + width && point.y >= y && point.y < y + Math.min(width, height);
   const canShow = overWidget && win.isVisible() && !dock?.active() && !menu?.isOpen() && !editor?.isOpen() && !webhooks?.isOpen() &&
     !logUi?.window()?.isVisible();
+  if (!overWidget) idleQuiet = false;
+  if (!active) {
+    // locked: the lock's own hint has the tooltip (showLockTip)
+    if (lock.locked() || !canShow || idleQuiet || hidden || runner.busy()) { if (idleShown) showTip(null); idleShown = false; return; }
+    idleShown = true;
+    showTip(idleTip());
+    return;
+  }
   const status = stopping === 'finish' ? '종료 예정 · 한 번 더 누르면 강제 중단' : stopping === 'force'
     ? stopWarning || '현재 작업 중단 요청 중' : blocked ? ['작업 일시 중지', pauseNote, retryTip()].filter(Boolean).join(' · ')
       : workNote;
@@ -654,7 +667,7 @@ async function start() {
   if (cfg.scenarios) {
     try { scenarios = scenarioModel.validate(cfg.scenarios); }
     catch (error) { console.error(`시나리오 설정: ${error.message}`); }
-  }
+  } else if (cfg.notice) scenarios = scenarioModel.legacyDefaults();   // used before 1.11.0 and never saved: what it had
   updates = updateUi.create({ dir: ASSETS, repo: ID, app: ID, title: NAME, version: app.getVersion(),
     userData: app.getPath('userData'), dev: () => DEV, canInstall: () => app.isPackaged && !DEV, cfg: () => cfg, saveCfg, zoom: scale,
     stageRoot: () => path.join(process.resourcesPath, '.update'), previousDir: () => path.join(process.resourcesPath, '.update', 'previous'),
@@ -697,7 +710,8 @@ async function start() {
       setGame: (rect) => { game = { found: true, rect }; place(); }, menu: () => menu?.window(), toast: toast.window,
       lockTip: () => lockTip?.window(), scenario: scenario.window(), editor, webhooks, createTray,
       scenarioStatus: onScenarioStatus, logEntries: () => log.recent(),
-      setCliMissing: (missing, picked) => { cliMissing = missing; cfg.cliPath = picked; } });
+      setCliMissing: (missing, picked) => { cliMissing = missing; cfg.cliPath = picked; },
+      saveScenarios, legacyScenarios: scenarioModel.legacyDefaults });
     return;
   }
   noGame = nogameLib.create({ setting: () => 'hide', quiet: autostartLib.quiet(process.argv), setMode: () => {},

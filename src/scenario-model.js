@@ -66,12 +66,14 @@ const ITEMS = {
   ] },
 };
 
-function defaults() {
-  return { selected: 'steel-stock', entries: [
-    { id: 'steel-stock', name: '강철괴 800 비축', goals: [{ type: STOCK, item: 'steel', quantity: 800, options: [] }] },
-    { id: 'cloth-stock', name: '옷감+ 72개 비축', goals: [{ type: STOCK, item: 'cloth', quantity: 72, options: [] }] },
-  ] };
-}
+// A new install starts with no scenario (user 12-10); the two examples are offered in the settings window's empty list.
+// Someone who used an older version without ever saving keeps them as they were (main.js: no migration).
+const examples = () => [
+  { id: 'steel-stock', name: '강철괴 800 비축', goals: [{ type: STOCK, item: 'steel', quantity: 800, options: [] }] },
+  { id: 'cloth-stock', name: '옷감+ 72개 비축', goals: [{ type: STOCK, item: 'cloth', quantity: 72, options: [] }] },
+];
+const defaults = () => ({ selected: null, entries: [] });
+const legacyDefaults = () => ({ selected: 'steel-stock', entries: examples() });
 
 // Any other item the connector can make or gather (user 12-07): goal.item = its name, method = how the goal makes it
 // (craft / alter / gather), options = the materials to source when short, "c:<name>" craft · "a:<name>" 가공 ·
@@ -185,4 +187,4 @@ function validate(input) {
 
 const activeGoals = (entry) => entry?.goals.filter((goal) => goal.enabled !== false) ?? [];
 
-module.exports = { STOCK, COUNT, MASS, METHODS, ITEMS, defaults, goal, label, labelParts, validate, stored, activeGoals };
+module.exports = { STOCK, COUNT, MASS, METHODS, ITEMS, defaults, examples, legacyDefaults, goal, label, labelParts, validate, stored, activeGoals };
