@@ -172,3 +172,111 @@ test('the list order: a short material goes to the goal above; one held back for
   assert.equal(action.kind, 'stalled');
   assert.equal(plan.heldBack, '을');
 });
+
+// 12-11 (설치본 1.10.0, '주간 스크롤 납품'): 양산 목재+ then 양산 강철괴 - the 목재 facility full of 목재+ works kept the
+// 강철괴 goal from ever starting. All goals run together now: each facility on its own, materials in list order.
+const RECIPE = { ...require('../src/runner/stockpile').ALTER_RECIPES, ...require('../src/runner/recipes.json') };
+const WOOD = '목재 가공 시설';
+const METAL = '금속 가공 시설';
+const works = (display, facility, completed, count) =>
+  Array.from({ length: count }, () => ({ DisplayName: display, FacilityName: facility, IsCompleted: completed }));
+const alterMass = (item, options) => ({ type: 'mass', item, method: 'alter', options });
+const twoMasses = () => new Plan([alterMass('목재+', ['a:목재']), alterMass('강철괴', ['a:철괴'])], RECIPE);
+const choose = async (plan, stock, queue) => {
+  const usable = new Counter(stock);
+  plan.remeasure(stock, usable, queue);
+  return plan.next(stock, usable, queue, async () => true, async () => false, false, async () => true);
+};
+
+test('two 양산 goals on different facilities: the first one full, the second goes on', async () => {
+  const stock = new Counter({ 통나무: 900, '나무 진액': 400, 목재: 30, '철 광석': 4696, 석탄: 1722, 철괴: 25 });
+  const queue = [...works('목재+', WOOD, false, 1), ...works('목재+', WOOD, false, 6)];
+  const action = await choose(twoMasses(), stock, queue);
+  assert.deepEqual([action.kind, action.name], ['alter', '강철괴']);
+});
+
+test('a full facility of finished works (an earlier run too) is collected first, even with nothing to register there', async () => {
+  const stock = new Counter({ 통나무: 900, '나무 진액': 400, 목재: 30, '철 광석': 4696, 석탄: 1722, 철괴: 2 });
+  const queue = [...works('목재+', WOOD, false, 7), ...works('강철괴', METAL, true, 1), ...works('철괴(철 광석)', METAL, true, 6)];
+  const action = await choose(twoMasses(), stock, queue);
+  assert.deepEqual([action.kind, action.name], ['collect', '강철괴']);
+  // a facility the scenario does not use is left alone (a 약품 work the user started)
+  const other = [...works('목재+', WOOD, false, 7), ...works('튼튼 버섯 진액', '약품 가공 시설', true, 7)];
+  const elsewhere = await choose(twoMasses(), stock, other);
+  assert.notEqual(elsewhere.kind, 'collect');
+});
+
+test('the 양산 count reads finished works not yet collected as stock on the way', () => {
+  const plan = new Plan([alterMass('강철괴', ['a:철괴'])], RECIPE);
+  const stock = new Counter({ 철괴: 2, 석탄: 100 });
+  // 철괴 2 + six finished 철괴 works (x3) = 20 -> 6 강철괴 works
+  assert.equal(plan.remeasure(stock, new Counter(stock), works('철괴(철 광석)', METAL, true, 6)).count, 6);
+});
+
+test('one facility, two goals: the work of the goal higher in the list first', async () => {
+  // made-up works at one facility, nothing shared: the upper goal's first, the longer work no longer goes ahead of it
+  const R = { 짧은: { per_work: 1, inputs: { 갑: 1 }, seconds: 30, facility: '시설' }, 긴: { per_work: 1, inputs: { 을: 1 }, seconds: 3000, facility: '시설' } };
+  const stock = new Counter({ 갑: 5, 을: 5 });
+  assert.equal((await choose(new Plan([alterMass('짧은', []), alterMass('긴', [])], R), stock, [])).name, '짧은');
+  assert.equal((await choose(new Plan([alterMass('긴', []), alterMass('짧은', [])], R), stock, [])).name, '긴');
+});
+
+// 가공 on a fake connector: works stay as set up (the 목재 facility never finishes here); a 금속 registration stops the run
+class Alters {
+  constructor(stock, queue, stop) {
+    Object.assign(this, { WING, MMError, GameError, stop });
+    this.stock = new Counter(stock);
+    this.works = queue;
+    this.paid = 0;
+    this.commands = [];
+  }
+  async who() { return '1000|test'; }
+  payloadList(data) { return Array.isArray(data) ? data : null; }
+  facilityOf(work) { return Object.values(RECIPE).find((r) => (r.work ?? null) === work)?.facility ?? RECIPE[work]?.facility; }
+  async call(command, body = null) {
+    if (command === 'get_activity') return {};
+    if (command === 'get_currencies') return [{ DisplayName: WING, Amount: 1000 - this.paid * 5 }];
+    if (command === 'get_items') return [...this.stock].filter(([, n]) => n > 0).map(([name, count]) => ({ DisplayName: name, Count: count, Location: 'account_storage' }));
+    if (command === 'get_altering_works') return this.works;
+    if (command === 'get_inventory') return { CurrentInventoryWeight: 10, MaxInventoryWeight: 100 };
+    if (['get_gatherable_items', 'get_craftable_items'].includes(command)) return [];
+    if (command === 'get_alterable_items') {
+      const full = this.works.filter((w) => w.FacilityName === this.facilityOf(body)).length >= 7;
+      return [{ DisplayName: body, Alterable: !full, ...(full && { Reason: 'queue_full' }) }];
+    }
+    this.commands.push([command, body.displayName]);
+    if (command === 'complete_altering_work') {
+      const at = this.works.findIndex((w) => w.DisplayName === body.displayName && w.IsCompleted);
+      this.works = this.works.filter((_, i) => i !== at);
+      const name = Object.keys(RECIPE).find((n) => (RECIPE[n].work ?? n) === body.displayName);
+      this.stock.add(name, RECIPE[name].per_work);
+      return { rewards: [] };
+    }
+    if (command === 'execute_altering') {
+      this.paid += 1;
+      const facility = this.facilityOf(body.displayName);
+      this.works = [...this.works, { DisplayName: body.displayName, FacilityName: facility, IsCompleted: false }];
+      const name = Object.keys(RECIPE).find((n) => (RECIPE[n].work ?? n) === body.displayName);
+      for (const [m, n] of Object.entries(RECIPE[name].inputs)) this.stock.add(m, -n);
+      if (facility === METAL) this.stop.set();
+      return { result: 'started' };
+    }
+    throw new Error(`unexpected ${command}`);
+  }
+}
+
+test('a run (12-11 case): 양산 목재+ with its facility full, 양산 강철괴 below - the 금속 works are collected and 강철괴 goes on', async () => {
+  const stop = new Flag();
+  const queue = [...works('목재+', WOOD, false, 7), ...works('강철괴', METAL, true, 1), ...works('철괴(철 광석)', METAL, true, 6)];
+  const api = new Alters({ 통나무: 900, '나무 진액': 400, 목재: 30, '철 광석': 4696, 석탄: 1722, 철괴: 2, 강철괴: 724 }, queue, stop);
+  const result = await runScenario({ api, request: { goals: [alterMass('목재+', ['a:목재']), alterMass('강철괴', ['a:철괴'])], budget: 1000 },
+    recipes: RECIPE, stop, resume: new Flag(), emit: () => {}, poll: 1 });
+  assert.equal(result.outcome, 'stopped');
+  const collected = api.commands.filter(([c]) => c === 'complete_altering_work').map(([, n]) => n);
+  assert.ok(collected.length >= 1, 'the full 금속 facility is collected first');
+  assert.equal(api.commands[0][0], 'complete_altering_work');
+  const [command, work] = api.commands.at(-1);
+  assert.equal(command, 'execute_altering');
+  assert.ok(['강철괴', '철괴(철 광석)'].includes(work), work);
+  assert.ok(!api.commands.some(([c, n]) => c === 'execute_altering' && n === '목재+'), 'its facility is full');
+});

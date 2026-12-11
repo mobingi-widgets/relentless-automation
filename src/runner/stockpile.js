@@ -113,10 +113,11 @@ class Plan {
     this.per = new Map();           // 횟수 수행 goals: name -> units of one count (per_work for crafts and works, 1 gathered)
     this.earlier = new Map();       // 횟수 수행 goals: name -> what the runs before did, in units
     this.mass = null;               // 아이템 양산 (user 12-10): its product - counted as 횟수 수행, its target set by remeasure()
+    this.masses = new Set();        // every 양산 product of the plan (several goals: each part measures its own)
     for (const goal of this.goals) {
       const [name, options] = productOf(goal);
       const counts = goal.type === 'count' || goal.type === 'mass';
-      if (goal.type === 'mass') this.mass = name;
+      if (goal.type === 'mass') { this.mass = name; this.masses.add(name); }
       // a count goal is in units of the product: crafts / works x per_work, items gathered
       const per = counts && goal.method !== 'gather' ? R[name]?.per_work ?? 1 : 1;
       this.targets.set(name, Math.max(this.targets.get(name) ?? 0, (goal.type === 'mass' ? goal.done ?? 0 : goal.quantity) * per));
@@ -175,6 +176,8 @@ class Plan {
       // the stock as this goal sees it: what is locked stays locked, the rest is what the goals before left
       const view = new Counter();
       for (const name of new Set([...stock.keys(), ...left.keys()])) view.set(name, Math.max(0, stock.get(name) - usable.get(name)) + left.get(name));
+      // a 양산 goal: as many as what the goals before it left makes (user 12-11: all goals run together)
+      if (part.mass) part.remeasure(view, left, []);
       const [needed] = part.needs(view, left, []);
       const { requirements } = part.lastNeeds;
       value.push({ needed, left });
@@ -208,23 +211,6 @@ class Plan {
     if (whole && allowed && allowed < wanted) this.partial = name;
     if (allowed < Math.min(wanted, 1) && this.canMake(name, 1, stock, usable)) this.heldBack = name;
     return Math.min(wanted, allowed);
-  }
-
-  // what the goals keep, all of them (user 12-10: a 양산 phase runs around it, reached or not): usable - what they leave
-  kept(stock, usable, works) {
-    const left = this.parts ? this.allocation(stock, usable, works).left : this.alone(stock, usable, works);
-    const held = new Counter();
-    for (const [name, n] of usable) if (n - left.get(name) > 0) held.set(name, n - left.get(name));
-    return held;
-  }
-
-  alone(stock, usable, works) {
-    this.needs(stock, usable, works);
-    const { requirements } = this.lastNeeds;
-    const left = new Counter(usable);
-    for (const [m, n] of requirements) left.set(m, Math.max(0, left.get(m) - n));
-    for (const [name, target] of this.targets) if (!this.counted.has(name)) left.set(name, Math.max(0, left.get(name) - target));
-    return left;
   }
 
   alterInputs(name) {
@@ -367,8 +353,15 @@ class Plan {
     return { count: low, short: short[0] };
   }
 
-  // the 양산 target from the stock now: done + capacity -> the capacity
+  // the 양산 target from the stock now: done + capacity -> the capacity. Several goals: each 양산 goal from what the
+  // goals above it leave (allocation) -> null
   remeasure(stock, usable, works) {
+    if (this.parts) {
+      this.alloc = null;
+      this.allocation(stock, usable, works);
+      for (const part of this.parts) if (part.mass) this.targets.set(part.mass, part.targets.get(part.mass));
+      return null;
+    }
     const found = this.capacity(stock, usable, works);
     this.targets.set(this.mass, stock.get(this.mass) + found.count * this.per.get(this.mass));
     this.found = found;
@@ -399,7 +392,7 @@ class Plan {
     const left = [new Counter(stock).plus(pending), new Counter(usable).plus(pending)];
     for (const counter of left) {
       for (const [m, n] of requirements) counter.set(m, Math.max(0, counter.get(m) - n));
-      for (const [name, count] of needed) if (name !== this.mass) counter.add(name, count * this.recipes[name].per_work);
+      for (const [name, count] of needed) if (!this.masses.has(name)) counter.add(name, count * this.recipes[name].per_work);
     }
     return left;
   }
@@ -417,7 +410,15 @@ class Plan {
     const [needed] = this.needs(stock, usable, works);
     const names = [...needed].filter(([name, count]) => count && this.recipes[name].facility === facility && this.canMake(name, 1, stock, usable) &&
       this.allowedCount(name, 1, stock, usable, works) > 0).map(([n]) => n);
-    return sortBy(names, (name) => [-this.workSeconds(name), name]);
+    // one facility, several goals: the work of the goal higher in the list first (user 12-11)
+    const rank = this.ranks(stock, usable, works);
+    return sortBy(names, (name) => [rank(name), -this.workSeconds(name), name]);
+  }
+
+  // several goals: name -> the place in the list of the first goal that still needs it (0 for one goal)
+  ranks(stock, usable, works) {
+    const alloc = this.allocation(stock, usable, works);
+    return (name) => (alloc ? alloc.findIndex(({ needed }) => needed.get(name) > 0) >>> 0 : 0);
   }
 
   workSeconds(name) { return this.recipes[name].seconds || BASE_SECONDS[name] || 0; }
@@ -425,7 +426,8 @@ class Plan {
   readyCrafts(stock, usable, works) {
     const [needed] = this.needs(stock, usable, works);
     const out = new Map();
-    for (const name of sorted(this.crafts)) {
+    const rank = this.ranks(stock, usable, works);
+    for (const name of sortBy(this.crafts, (n) => [rank(n), n])) {
       const count = needed.get(name) && this.allowedCount(name, needed.get(name), stock, usable, works);
       if (count && this.canMake(name, count, stock, usable)) out.set(name, count);
     }
@@ -481,6 +483,9 @@ class Plan {
       const live = queue.some((w) => !complete(w));
       running = running || live;
       const finished = queue.filter(complete);
+      // a full queue with finished works (anyone's - an earlier run's too): collected first, whatever is registered next
+      // (user 12-11) - only the scenario's own facilities are looked at
+      if (queue.length >= QUEUE_LIMIT && finished.length && !gatheringActive) return Action('collect', finished[0].DisplayName);
       let earned = new Counter();
       if (finished.length) {
         earned = this.counts(finished);
@@ -638,7 +643,7 @@ class Plan {
     const n = (value) => value.toLocaleString('en-US');
     const unit = this.counted.get(name) === 'gather' ? '개' : '회';
     // 아이템 양산 (user 12-10): "(5/약 12회) 양산" - the count moves as the stock is measured again
-    const mass = name === this.mass;
+    const mass = this.masses.has(name);
     const goal = `${mass ? '약 ' : ''}${n(this.targets.get(name) / per)}`;
     return `${name} (${n(Math.floor(stock.get(name) / per))}/${goal}${unit}) ${mass && ['제작', '가공'].includes(label) ? '양산' : label}`;
   }

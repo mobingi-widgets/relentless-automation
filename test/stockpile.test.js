@@ -72,7 +72,8 @@ test('partial queue waits without parallel work and refills before departure', a
   // nothing to gather (no options): the finished one is collected now (user 12-01; was: wait behind the live ones)
   same(await choose([{ ...STEEL, options: [] }], { 석탄: 4 }, works, true), Action('collect', '철괴(철 광석)'));
   same(await choose([STEEL], { 석탄: 4 }, works, true), Action('collect', '철괴(철 광석)'));
-  same(await choose([STEEL], { '철 광석': 10 }, works, true), Action('gather', '석탄'));
+  // a full queue (6 live + 1 finished): collected first even with gathering to do (user 12-11)
+  same(await choose([STEEL], { '철 광석': 10 }, works, true), Action('collect', '철괴(철 광석)'));
 });
 
 test('live gather ignores partial queues except output needed for crafting', async () => {
@@ -181,8 +182,10 @@ test('any dry facility can interrupt even when another is full and running', asy
 });
 
 test('dry work that cannot refill does not interrupt gathering', async () => {
-  same(await choose([STEEL], {}, queue(METAL, '강철괴', true)), Action('gather', '철 광석'));
+  same(await choose([STEEL], {}, queue(METAL, '강철괴', true, 6)), Action('gather', '철 광석'));
   same(await choose([STEEL], {}, queue(METAL, '강철괴', false)), Action('gather', '철 광석'));
+  // a full queue of finished works: collected first (user 12-11)
+  same(await choose([STEEL], {}, queue(METAL, '강철괴', true)), Action('collect', '강철괴'));
 });
 
 test('banked and queued materials prevent unnecessary gathering', async () => {
@@ -259,10 +262,10 @@ test('the alter recipes in the app match the built-in ones they extend', () => {
 
 // user 12-01: finished works behind live ones are left only while there is gathering to do (a trip saved); "gathering to
 // do" = a gather running (gatheringActive) or the plan's next gather (gatherAction) - otherwise collect now, full or not
-test('finished works wait behind live ones only while gathering is needed: a gather planned next -> gather', async () => {
+test('finished works behind live ones in a full queue: collected first, gathering planned or not (user 12-11)', async () => {
   const works = [...queue(METAL, '강철괴', false, 6), ...queue(METAL, '철괴(철 광석)', true, 1)];
   for (const filling of [false, true]) {
-    same(await choose([STEEL], { '철 광석': 10 }, works, filling), Action('gather', '석탄'));
+    same(await choose([STEEL], { '철 광석': 10 }, works, filling), Action('collect', '철괴(철 광석)'));
   }
 });
 

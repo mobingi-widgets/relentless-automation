@@ -73,6 +73,7 @@ function retryText(code, name, kind = null) {
 const HEAVY = 90;
 const FULL = 95;
 const WEIGHT_POLL = 10 * SECOND;
+const BASE_CHECK = 5 * 60 * SECOND;   // a run with 양산 goals: how often the other goals alone are looked at (watchBase)
 const weightText = (percent) => `가방 무게 ${Math.floor(percent)}% · ${HEAVY}% 아래로 줄이면 다시 진행합니다.`;
 
 function loadingEnd() {
@@ -189,7 +190,7 @@ async function makePlan(api, goals, recipes) {
 class Runner {
   // create with Runner.start(...) (the first reads are async)
   constructor(api, plan, budget, stop, resume, emit,
-    { poll = 5000, retryCharged = RETRY_CHARGED, retryFree = RETRY_FREE, weightPoll = WEIGHT_POLL, recheck = 3 * SECOND } = {}) {
+    { poll = 5000, retryCharged = RETRY_CHARGED, retryFree = RETRY_FREE, weightPoll = WEIGHT_POLL, recheck = 3 * SECOND, base = null } = {}) {
     Object.assign(this, { api, plan, budget, stop, resume, emit, poll, retryCharged, retryFree, weightPoll, recheck });
     this.weight = null;           // the bag in % (measureWeight), the last good reading
     this.lastNote = '';
@@ -208,7 +209,11 @@ class Runner {
     this.tally = new Counter(plan.earlier);      // 횟수 수행 goals: crafts / works x per_work, the runs before included (user 12-07)
     this.told = new Map();           // 횟수 수행 goals: the done last said to the app (count)
     this.baseline = new Map();       // 횟수 수행 gather goals: the count held when the run first looked
-    this.hold = new Counter();       // a 양산 phase: what the goals before it keep (usePlan)
+    // the goals other than 양산 on their own (a run with both): stuck while the 양산 goals still run, the user hears it
+    // then, not only at the end (user 12-10) - looked at every BASE_CHECK at most (free reads)
+    this.base = base;
+    this.baseChecked = 0;
+    this.baseStuck = null;
     this.initialWings = null;
     this.outstanding = null;      // a gather still running when its loop ended (Python's executor waits for it)
   }
@@ -294,14 +299,10 @@ class Runner {
     }
     const works = await this.rows('get_altering_works');
     this.lastStock = new Counter(stock);
-    // a 양산 phase sees the stock without what the goals before it keep (user 12-10: their targets stay reached)
-    for (const [name, kept] of this.hold) {
-      stock.set(name, Math.max(0, stock.get(name) - kept));
-      usable.set(name, Math.max(0, usable.get(name) - kept));
-    }
     this.counting(stock, usable);
-    // 아이템 양산: its target again from this stock - every call's output (a great success's extra too) counts (user 12-10)
-    if (this.plan.mass) this.plan.remeasure(stock, usable, works);
+    // 아이템 양산: its target again from this stock - every call's output (a great success's extra too) counts (user 12-10);
+    // with other goals, from what the goals above it in the list leave (user 12-11)
+    if (this.plan.masses.size) this.plan.remeasure(stock, usable, works);
     const progress = this.plan.progress(stock);
     if (progress !== this.lastProgress) { this.lastProgress = progress; this.emit('progress', '', { percent: progress }); }
     return [stock, usable, works];
@@ -327,22 +328,27 @@ class Runner {
       const done = Math.floor(units / this.plan.per.get(name));
       if (this.told.get(name) !== done) {
         this.told.set(name, done);
-        counts.push({ item: name, method, done, ...(name === this.plan.mass && { mass: true }) });
+        counts.push({ item: name, method, done, ...(this.plan.masses.has(name) && { mass: true }) });
       }
     }
     if (counts.length) this.emit('count', '', { counts });
   }
 
-  // the next phase of a run (user 12-10: the 양산 goals after the others, one by one in list order): its plan, and what
-  // the goals before keep. The wings, the budget and the character go on.
-  usePlan(plan, hold = new Counter()) {
-    this.plan = plan;
-    this.hold = hold;
-    this.tally = new Counter(plan.earlier);
-    this.told = new Map();
-    this.baseline = new Map();
-    this.lastProgress = null;
-    this.full = new Map();
+  // the other goals alone (this.base): their end's words when nothing moves them - null while they go on or are done
+  async baseStall([stock, usable, works], filling, heavy) {
+    const action = await this.base.next(stock, usable, works, (n, after) => this.alterable(n, after),
+      (n) => (heavy ? false : this.available('get_gatherable_items', 'ToolOk', n)), filling,
+      (n) => this.available('get_craftable_items', 'Craftable', n), this.atColhen, false);
+    return action.kind === 'stalled' ? stallText(this.base, action) : null;
+  }
+
+  // a run with 양산 goals: the others stuck is said once when it happens (user 12-10), the 양산 goals go on around them
+  async watchBase(snapshot, filling, heavy) {
+    if (!this.base || Date.now() - this.baseChecked < BASE_CHECK) return;
+    this.baseChecked = Date.now();
+    const text = await this.baseStall(snapshot, filling, heavy);
+    if (text && text !== this.baseStuck) this.emit('manual', text);
+    this.baseStuck = text;
   }
 
   async available(command, field, name) {
@@ -792,12 +798,17 @@ class Runner {
     // heavy with nothing to make and nothing in the queues: only the user can go on (user 12-01 b)
     if (action.kind === 'stalled' && heavy) { await this.weightPause(); return undefined; }
     if (action.kind === 'stalled') {
-      // the list's order (user 12-10): a step a goal before needs the materials of
-      if (this.plan.heldBack) return `${this.plan.heldBack} · 앞 목표에 쓸 재료라 더 만들지 않습니다.`;
-      if (action.name === TANNIN) return `타닌 가루가 ${action.count}개 부족합니다. 나뭇가지를 직접 분해한 뒤 다시 시작해 주세요.`;
-      if (action.name) return `${action.name} 부산물을 얻을 수 있는 채집 대상을 시나리오에서 찾지 못했습니다.`;
-      return '진행할 수 있는 제작·가공·채집이 없습니다.';
+      // the other goals' own reason first when they are what is stuck (a run with 양산 goals, user 12-10)
+      if (this.base) {
+        const text = await this.baseStall(snapshot, state.filling, heavy);
+        if (text) {
+          if (text !== this.baseStuck) this.emit('manual', text);
+          return text;
+        }
+      }
+      return stallText(this.plan, action);
     }
+    await this.watchBase(snapshot, state.filling, heavy);
     if (action.kind === 'decompose' && action.count !== state.notifiedPowder) {
       state.notifiedPowder = action.count;
       this.emit('manual', `타닌 가루가 ${action.count}개 부족합니다. 나뭇가지를 직접 분해해 주세요.`);
@@ -841,33 +852,16 @@ async function runScenario({ api, request, recipes, stop, resume, emit, poll, on
   const goals = request.goals.filter((g) => g.enabled !== false);
   if (!goals.length) throw new End('실행할 목표를 선택해 주세요.');
   const budget = validateBudget(request.budget);
-  // phases (user 12-10): the other goals together, then each 양산 goal in list order - each from what the ones before left
-  const base = goals.filter((g) => g.type !== 'mass');
-  const phases = [...(base.length ? [base] : []), ...goals.filter((g) => g.type === 'mass').map((g) => [g])];
-  const plans = [];
-  for (const phase of phases) plans.push(await makePlan(api, phase, recipes));
-  const runner = await Runner.start(api, plans[0], budget, stop, resume, emit, { poll });
+  // all goals together (user 12-11): a short material goes to the goal higher in the list (Plan.allocation - a 양산 goal
+  // makes what the goals above it leave), each facility on its own - a full one does not hold up the goals on another
+  const plan = await makePlan(api, goals, recipes);
+  const others = goals.filter((g) => g.type !== 'mass');
+  const base = others.length && others.length < goals.length ? await makePlan(api, others, recipes) : null;
+  const runner = await Runner.start(api, plan, budget, stop, resume, emit, { poll, base });
   onRunner(runner);
   let text, outcome, detail = null, noexe = false;
-  let stalled = null;              // the other goals' end when they could not finish (the 양산 goals still ran)
   try {
-    let hold = new Counter();
-    for (const [i, plan] of plans.entries()) {
-      if (i) runner.usePlan(plan, hold);
-      text = await runner.run();
-      if (stop.isSet()) break;
-      if (![DONE, DONE_COUNT].includes(text)) {
-        // the other goals stopped short: the 양산 goals run around what they keep (user 12-10), the stop still said
-        if (i || base.length === 0 || plans.length === 1) break;
-        stalled = text;
-        runner.emit('manual', text);
-      }
-      // what the other goals keep - their targets, and all they still need when they stopped short (user 12-10)
-      if (!i && base.length) hold = plans[0].kept(...await runner.snapshot());
-    }
-    if (stalled && [DONE, DONE_COUNT].includes(text)) text = stalled;
-    // the end's words: 비축 목표를 달성했습니다 when a stockpile goal was in it (user 12-10)
-    else if ([DONE, DONE_COUNT].includes(text)) text = goals.every((g) => ['count', 'mass'].includes(g.type)) ? DONE_COUNT : DONE;
+    text = await runner.run();
     outcome = stop.isSet() ? 'stopped' : [DONE, DONE_COUNT].includes(text) ? 'done' : 'problem';
   } catch (error) {
     if (!(error instanceof End || error instanceof api.MMError || error instanceof api.GameError)) throw error;
@@ -886,6 +880,15 @@ async function runScenario({ api, request, recipes, stop, resume, emit, poll, on
     if (!(error instanceof End || error instanceof api.MMError || error instanceof api.GameError)) throw error;
   }
   return { runner, text, spent, attempts: runner.attempts, outcome, detail, ...(noexe && { noexe }) };
+}
+
+// a stalled plan's words
+function stallText(plan, action) {
+  // the list's order (user 12-10): a step a goal before needs the materials of
+  if (plan.heldBack) return `${plan.heldBack} · 앞 목표에 쓸 재료라 더 만들지 않습니다.`;
+  if (action.name === TANNIN) return `타닌 가루가 ${action.count}개 부족합니다. 나뭇가지를 직접 분해한 뒤 다시 시작해 주세요.`;
+  if (action.name) return `${action.name} 부산물을 얻을 수 있는 채집 대상을 시나리오에서 찾지 못했습니다.`;
+  return '진행할 수 있는 제작·가공·채집이 없습니다.';
 }
 
 // the stock and the works, as the runner reads them (free) - [stock, usable, works]

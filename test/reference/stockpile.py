@@ -248,6 +248,9 @@ class Plan:
             live = any(not complete(work) for work in queue)
             running |= live
             finished = [work for work in queue if complete(work)]
+            # a full queue with finished works: collected first, whatever is registered next (user 12-11)
+            if len(queue) >= QUEUE_LIMIT and finished and not gathering_active:
+                return Action("collect", finished[0]["DisplayName"])
             if finished:
                 earned = self.counts(finished)
                 if to_collect & earned.keys():
