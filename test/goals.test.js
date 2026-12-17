@@ -25,7 +25,7 @@ test('the recipe tree: each material once at its shallowest depth, 가공 before
   assert.deepEqual(goalTree.options(ix, '합금강괴', 'alter').map((o) => [o.id, o.parent ?? null]),
     [['a:강철괴', null], ['a:철괴', 'a:강철괴'], ['g:철 광석', 'a:철괴'], ['g:동 광석', null], ['g:석탄', null]]);
   // the other 철괴 work
-  assert.deepEqual(goalTree.recipesOf(ix, '철괴', 'alter').map((r) => r.label), ['철괴(철 광석)', '철괴(광석)']);
+  assert.deepEqual(goalTree.recipesOf(ix, '철괴', 'alter').map((r) => r.label), ['철괴(철 광석)', '철괴(광석)', '철괴']);      // the last: 대량 가공
   assert.deepEqual(goalTree.options(ix, '철괴', 'alter', 1).map((o) => o.id), ['g:광석']);
   assert.deepEqual(goalTree.options(ix, '철 광석', 'gather'), []);
   const sword = goalTree.options(ix, '크레센트 엣지소드S', 'craft');

@@ -4,6 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
+const fs = require('node:fs');
 const icons = require('../src/item-icons.js');
 const catalog = require('../src/catalog.json');
 
@@ -57,4 +58,14 @@ test('families share a glyph, tiers and styles change only the colour', () => {
 test('the picker page loads the icons before its own script', () => {
   const html = require('node:fs').readFileSync(path.join(__dirname, '../src/item-picker.html'), 'utf8');
   assert.ok(html.indexOf('item-icons.js') > 0 && html.indexOf('item-icons.js') < html.indexOf('item-picker.js'));
+});
+
+// item-icons.js is one file in three apps. Compared only when the other apps' folders lie beside this one.
+test('item-icons.js is the same file as in the other apps', () => {
+  const text = (file) => fs.readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
+  const own = text(path.join(__dirname, '..', 'src', 'item-icons.js'));
+  for (const other of ['relentless-automation', 'homework-helper', 'altering-queue']) {
+    const file = path.join(__dirname, '..', '..', other, 'src', 'item-icons.js');
+    if (fs.existsSync(file)) assert.ok(text(file) === own, `${other}/src/item-icons.js differs: copy one over the others`);
+  }
 });

@@ -317,6 +317,7 @@ test('a live gather is interrupted only after a facility can be serviced', async
   class Queue extends FakeConnector {
     constructor() { super(); this.readingDuringGather = 0; this.gathering = false; }
     async call(command, body) {
+      if (command === 'get_alterable_items') return [{ DisplayName: body, Alterable: false, Reason: 'queue_full' }];
       if (command === 'get_gatherable_items') return [{ DisplayName: body, ToolOk: true }];
       if (command === 'get_altering_works') {
         this.readingDuringGather += Number(this.gathering);

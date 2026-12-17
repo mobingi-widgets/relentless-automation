@@ -18,6 +18,13 @@
       if (prefer[product] === work || work === product) list.unshift(work); else list.push(work);
       all.set(product, list);
     }
+    // 대량 가공 (season 3, 12-17): a work of another yield - the user's own choice only, so it goes last whatever its
+    // name ("철괴" is the bulk one; 철괴(철 광석) stays the recipe and keeps its number in saved goals)
+    for (const [product, list] of all) {
+      const least = Math.min(...list.map((work) => catalog.alter[work][1]));
+      const bulk = (work) => catalog.alter[work][1] > 5 * least;
+      all.set(product, [...list.filter((work) => !bulk(work)), ...list.filter(bulk)]);
+    }
     const works = new Map([...all].map(([product, list]) => [product, list[0]]));
     return { methods, works, all, catalog };
   }

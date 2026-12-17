@@ -5,6 +5,9 @@
 // test/parity checks this file against test/reference/stockpile.py on generated cases.
 'use strict';
 
+// a facility's queue holds 2 - 8 works by its level (the client's table, 12-17: level + 1), and no command says the
+// level: the game says when it is full (get_alterable_items' Reason queue_full). The runner asks it and keeps the answer
+// in plan.limits (facility -> works); this number only stands in for a facility not asked yet.
 const QUEUE_LIMIT = 7;
 const MASS_LIMIT = 1000000;      // 아이템 양산: counts looked at, at most (a recipe always takes something - never reached)
 
@@ -158,6 +161,8 @@ class Plan {
     this.sourceOrder = this.producerOrder(sourceProducts);
     this.rawInputs = new Set(this.sourceOrder.flatMap((name) => Object.keys(R[name].inputs)));
     // the list's order decides who gets a short material (user 12-10): each goal alone, for allocation()
+    this.limits = new Map();        // facility -> how many works its queue holds (the runner's, from the game)
+    this.kinds = {};                // work name -> { per, bulk, over }: what it yields (makePlan, from the catalog)
     this.parts = goals.length > 1 ? goals.map((goal) => new Plan([goal], recipes)) : null;
     this.alloc = null;
     this.heldBack = null;
@@ -250,13 +255,23 @@ class Plan {
     return Number((100n * num) / (den * BigInt(this.targets.size)));
   }
 
+  limitOf(facility) { return this.limits.get(facility) ?? QUEUE_LIMIT; }
+
   counts(works) {
     const result = new Counter();
     for (const work of works) {
       const name = this.names[work.DisplayName];
-      if (name !== undefined && this.recipes[name] && this.recipes[name].facility && !this.counted.has(name)) result.add(name, this.recipes[name].per_work);
+      if (name !== undefined && this.recipes[name] && this.recipes[name].facility && !this.counted.has(name)) result.add(name, this.yieldOf(work, name));
     }
     return result;
+  }
+
+  // what one queued work makes: its own work's yield (the queue's "철괴" is the 대량 가공, 50 - the user put it there). A
+  // 대량 가공 of the same name as the normal one ("목재") shows only by its time: longer than the normal one ever takes.
+  yieldOf(work, name) {
+    const kind = this.kinds[work.DisplayName];
+    if (!kind) return this.recipes[name].per_work;
+    return kind.bulk && work.RemainingSeconds > kind.over ? kind.bulk : kind.per;
   }
 
   needs(stock, usable, works, { sources = null, multiplier = 1 } = {}) {
@@ -456,7 +471,7 @@ class Plan {
         const projected = this.readyCrafts(pStock, pUsable, left);
         const unlocked = new Map([...projected].filter(([n]) => !ready.has(n)));
         for (const facility of this.facilities) {
-          if (queued[facility].length >= QUEUE_LIMIT || (gatheringActive && queued[facility].some((w) => !complete(w)))) continue;
+          if (queued[facility].length >= this.limitOf(facility) || (gatheringActive && queued[facility].some((w) => !complete(w)))) continue;
           for (const name of this.candidates(facility, pStock, pUsable, left)) {
             if (!this.canMake(name, 1, stock, usable) && await alterable(this.workOf(name), true)) {
               if (!unlocked.has(name)) unlocked.set(name, 1);
@@ -485,7 +500,7 @@ class Plan {
       const finished = queue.filter(complete);
       // a full queue with finished works (anyone's - an earlier run's too): collected first, whatever is registered next
       // (user 12-11) - only the scenario's own facilities are looked at
-      if (queue.length >= QUEUE_LIMIT && finished.length && !gatheringActive) return Action('collect', finished[0].DisplayName);
+      if (queue.length >= this.limitOf(facility) && finished.length && !gatheringActive) return Action('collect', finished[0].DisplayName);
       let earned = new Counter();
       if (finished.length) {
         earned = this.counts(finished);
@@ -507,12 +522,12 @@ class Plan {
         const completesRun = reachesGoal && [...this.targets].every(([name, count]) => stock.get(name) + earned.get(name) >= count);
         if (!live && (refill.length || completesRun || (reachesGoal && !gatheringActive))) return Action('collect', finished[0].DisplayName);
         const projected = [stock.plus(earned), usable.plus(earned), remaining];
-        if (live && await this.addsLongWork(facility, refill, [stock, usable, works], projected, QUEUE_LIMIT - queue.length, finished.length, alterable)) {
+        if (live && await this.addsLongWork(facility, refill, [stock, usable, works], projected, Math.max(0, this.limitOf(facility) - queue.length), finished.length, alterable)) {
           let go = !!await plannedGather();
           if (!go && craftable) for (const name of ready.keys()) if (await craftable(name)) { go = true; break; }
           if (!go) {
             for (const other of this.facilities) {
-              if (other !== facility && queued[other].length < QUEUE_LIMIT && (filling === true || queued[other].every(complete))) {
+              if (other !== facility && queued[other].length < this.limitOf(other) && (filling === true || queued[other].every(complete))) {
                 let any = false;
                 for (const name of this.candidates(other, stock, usable, works)) if (await alterable(this.workOf(name), false)) { any = true; break; }
                 if (any) { go = true; break; }
@@ -525,7 +540,7 @@ class Plan {
           fallback = Action('collect', finished[0].DisplayName);
         }
       }
-      if (!gatheringActive && queue.length < QUEUE_LIMIT) {
+      if (!gatheringActive && queue.length < this.limitOf(facility)) {
         for (const product of this.candidates(facility, stock, usable, works)) {
           const work = this.workOf(product);
           if (await alterable(work, false)) return Action('alter', work);

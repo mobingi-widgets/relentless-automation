@@ -8,7 +8,7 @@
 // - the character (bag max weight | class) must stay the one it started with, or it ends
 'use strict';
 
-const { Plan, Action, Counter, PRODUCTS, CRAFT_ITEMS, ALTER_RECIPES, BRANCH, TANNIN, COLHEN_WAYPOINT, COLHEN_LOG, QUEUE_LIMIT,
+const { Plan, Action, Counter, PRODUCTS, CRAFT_ITEMS, ALTER_RECIPES, BRANCH, TANNIN, COLHEN_WAYPOINT, COLHEN_LOG,
   productOf } = require('./stockpile');
 const goalTree = require('../goal-tree');
 // any catalog item's 가공 recipe (user 12-07) - src/catalog.json, read when a goal needs it
@@ -156,6 +156,25 @@ function alterRecipe(recipes, name, index = 0) {
   return { inputs, per_work: per, seconds, facility, ...(work !== name && { work }) };
 }
 
+// the connector's row of recipe n of a craft. Several recipes of a name carry their Variant (season 3) and
+// execute_crafting wants it; a recipe the game hides for now (a quest's, a recipe item's) leaves the others their own
+// rows, so n is looked up by its ingredients first, then by its Variant - never another recipe in its place.
+function craftRow(rows, name, index) {
+  if (rows.length < 2 && !index) return rows[0];
+  const want = catalog().craft[name]?.[index]?.[1];
+  const inputs = (row) => Object.fromEntries((row.Ingredients ?? []).map((i) => [i.DisplayName, i.Required]));
+  const same = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([k, v]) => b[k] === v);
+  return (want && rows.find((row) => same(inputs(row), want))) ?? rows.find((row) => row.Variant === index + 1)
+    ?? (rows.some((row) => row.Variant) ? undefined : rows[index]);
+}
+
+// what a queued work of each name yields (Plan.yieldOf): the catalog's works; bulk = the 대량 가공 of the same name, told
+// by a time left longer than the normal work takes at a level 1 facility
+function workKinds() {
+  const { alter, bulk = {} } = catalog();
+  return Object.fromEntries(Object.entries(alter).map(([work, [, per, seconds]]) => [work, { per, ...(bulk[work] && { bulk: bulk[work], over: seconds }) }]));
+}
+
 async function makePlan(api, goals, recipes) {
   recipes = { ...recipes };
   const known = (name) => Object.hasOwn(recipes, name) || Object.hasOwn(ALTER_RECIPES, name);
@@ -174,7 +193,7 @@ async function makePlan(api, goals, recipes) {
   for (const [name, index] of [...crafting].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     const data = await api.call('get_craftable_items', name);
     const rows = (api.payloadList(data) ?? []).filter((row) => row.DisplayName === name);
-    const recipe = rows[index] ?? rows[0];
+    const recipe = craftRow(rows, name, index);
     if (!recipe || !recipe.Ingredients || !recipe.Ingredients.length || !recipe.ProducedPerCraft) throw new End(`${name} 제작 레시피를 확인할 수 없습니다.`);
     const ingredients = new Counter();
     for (const row of recipe.Ingredients) {
@@ -182,9 +201,11 @@ async function makePlan(api, goals, recipes) {
       ingredients.add(row.DisplayName, row.Required);
     }
     if (!Number.isInteger(recipe.ProducedPerCraft) || recipe.ProducedPerCraft < 1) throw new End(`${name}의 제작 산출 수량을 확인할 수 없습니다.`);
-    recipes[name] = { kind: 'craft', inputs: Object.fromEntries(ingredients), per_work: recipe.ProducedPerCraft };
+    recipes[name] = { kind: 'craft', inputs: Object.fromEntries(ingredients), per_work: recipe.ProducedPerCraft, ...(recipe.Variant && { variant: recipe.Variant }) };
   }
-  return new Plan(goals, recipes);
+  const plan = new Plan(goals, recipes);
+  plan.kinds = workKinds();
+  return plan;
 }
 
 class Runner {
@@ -202,7 +223,8 @@ class Runner {
     this.billableAttempts = 0;
     this.craftLimits = {};
     this.retries = new Map();     // READS or an item -> refusals that clear by waiting, in a row (retry)
-    this.full = new Map();        // facility -> { name, until }: its queue answered queue_full with all 7 still working (queueFull)
+    this.full = new Map();        // facility -> { name, until }: its queue answered queue_full with every work still going (queueFull)
+    this.asked = new Map();       // facility -> its queue's length when the game was last asked whether it is full (readLimits)
     this.atColhen = false;
     this.lastProgress = null;
     this.lastStock = new Counter();
@@ -298,6 +320,7 @@ class Runner {
       }
     }
     const works = await this.rows('get_altering_works');
+    await this.readLimits(works);
     this.lastStock = new Counter(stock);
     this.counting(stock, usable);
     // 아이템 양산: its target again from this stock - every call's output (a great success's extra too) counts (user 12-10);
@@ -352,7 +375,37 @@ class Runner {
   }
 
   async available(command, field, name) {
-    return (await this.rows(command, name)).some((row) => row.DisplayName === name && row[field]);
+    const variant = command === 'get_craftable_items' ? this.plan.recipes[name]?.variant : undefined;
+    return (await this.rows(command, name)).some((row) => row.DisplayName === name && row[field] && (!variant || row.Variant === variant));
+  }
+
+  // how many works each facility's queue holds, from the game (free): it says queue_full or not for a work there. Asked
+  // only when a queue's length is new and could be its limit (2 at level 1), so a few reads a run, not one a turn.
+  async readLimits(works) {
+    for (const facility of this.plan.facilities) {
+      const length = works.filter((w) => w.FacilityName === facility).length;
+      const known = this.plan.limits.get(facility);
+      if (length < 2 || this.asked.get(facility) === length || (known && length < known)) {
+        if (length < 2 || (known && length < known)) this.asked.delete(facility);
+        continue;
+      }
+      const name = [...this.plan.products].find((n) => this.plan.recipes[n]?.facility === facility);
+      const work = this.plan.workOf(name);
+      const rows = (await this.rows('get_alterable_items', work)).filter((row) => row.DisplayName === work);
+      if (!rows.length) continue;
+      this.asked.set(facility, length);
+      this.setLimit(facility, rows.some((row) => row.Reason === 'queue_full') ? length : null, length);
+    }
+  }
+
+  // full: the queue is full at that length; null: it has room there - a limit at or under it was wrong (a facility
+  // raised during the run), one more than it holds is sure
+  setLimit(facility, full, length = full) {
+    for (const plan of [this.plan, this.base]) {
+      if (!plan) continue;
+      if (full) plan.limits.set(facility, full);
+      else if (plan.limitOf(facility) <= length) plan.limits.set(facility, length + 1);
+    }
   }
 
   // heavy: the bag is at HEAVY or more - nothing is gathered (the plan sees nothing gatherable)
@@ -365,8 +418,18 @@ class Runner {
 
   async alterable(name, afterCollection) {
     if (this.full.has(this.facilityOf(name))) return false;      // its queue said full: not until its first work is done
-    return (await this.rows('get_alterable_items', name)).some((row) => row.DisplayName === name &&
-      (row.Alterable || (afterCollection && ['not_enough_ingredient', 'queue_full'].includes(row.Reason))));
+    const row = this.planRow((await this.rows('get_alterable_items', name)).filter((r) => r.DisplayName === name), name);
+    return !!row && !!(row.Alterable || (afterCollection && ['not_enough_ingredient', 'queue_full'].includes(row.Reason)));
+  }
+
+  // two works can share a name (season 3: 대량 가공, or the same product from other materials): the row of the recipe the
+  // plan counts with - its yield, then its materials. The other row being ready is no reason to register.
+  planRow(rows, name) {
+    const recipe = this.plan.recipes[this.plan.names[name]];
+    if (rows.length < 2 || !recipe) return rows[0];
+    const mine = rows.filter((row) => row.ProducedPerWork === recipe.per_work &&
+      (row.MissingIngredients ?? []).every((i) => recipe.inputs[i.DisplayName] === i.Required));
+    return mine.find((row) => row.MissingIngredients?.length) ?? mine[0];
   }
 
   async action(command, body = null, paid = false, dispatched = null) {
@@ -517,6 +580,9 @@ class Runner {
         if (!(error instanceof this.api.MMError) || !(interrupted || this.stop.isSet()) || !error.message.includes('execute_gathering -> exit 3 (')) throw error;
         result = { error: 'canceled' };
       }
+      // the bottles (or what else each try takes) ran out on the way: what was gathered counts, as before season 3 when
+      // the game lowered the target instead (the new spec)
+      if (result.error === 'required_consumable_missing' && result.gained > 0) result = { ...result, error: undefined };
     } finally {
       if (dispatched.isSet() && !done && !interrupted) await this.interrupt().catch(() => {});
     }
@@ -545,7 +611,8 @@ class Runner {
     if (this.weight >= FULL) throw heavyEnd();
     const count = Math.min(action.count, this.craftLimits[action.name] ?? MAX_CRAFT_REQUEST);
     const before = this.lastStock.get(action.name);
-    const call = this.action('execute_crafting', { displayName: action.name, craftCount: count }, true);
+    const { variant } = this.plan.recipes[action.name];
+    const call = this.action('execute_crafting', { displayName: action.name, ...(variant && { variant }), craftCount: count }, true);
     const result = snapshot ? await this.craftCounting(call, Action('craft', action.name, count), snapshot, before) : await call;
     if (this.stop.isSet()) return;
     const ceiling = result.maxCount;
@@ -704,7 +771,7 @@ class Runner {
   facilityOf(work) { return this.plan.recipes[this.plan.names[work]]?.facility; }
 
   // an alter refused queue_full (user 12-01): not a pause - make room. A finished work at that facility is collected
-  // at once (free); then the next turn registers again. All 7 still working is the normal wait: nothing is registered
+  // at once (free); then the next turn registers again. Every one still working is the normal wait: nothing is registered
   // there until the soonest one is done (the tooltip says when; other facilities and crafts go on), then it is collected.
   async queueFull(action, result) {
     this.atColhen = false;
@@ -712,6 +779,7 @@ class Runner {
     const detail = words.refusal(result).detail;
     const facility = this.facilityOf(action.name);
     const works = (await this.rows('get_altering_works')).filter((w) => w.FacilityName === facility);
+    if (works.length) { this.setLimit(facility, works.length); this.asked.set(facility, works.length); }
     if (works.some(complete)) { await this.collectAt(works, detail); return; }
     this.full.set(facility, { name: action.name, until: Date.now() + (soonest(works) ?? 60) * SECOND });
     this.emit('running', `${action.name} · 가공 대기열이 가득 차 가장 빠른 완료를 기다립니다.`, { detail });
@@ -724,7 +792,7 @@ class Runner {
       const works = (await this.rows('get_altering_works')).filter((w) => w.FacilityName === facility);
       if (works.some(complete)) { await this.collectAt(works); return true; }
       const left = soonest(works);
-      if (works.length >= QUEUE_LIMIT && left !== null) entry.until = Date.now() + left * SECOND;
+      if (works.length >= this.plan.limitOf(facility) && left !== null) entry.until = Date.now() + left * SECOND;
       else this.full.delete(facility);
     }
     return false;

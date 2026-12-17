@@ -1,1 +1,7 @@
+# Every text file is LF in the repository and in every working tree: the notice's <style> is under a CSP hash over LF,
+# so a CRLF checkout would lose its style.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
 /src/shared/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
