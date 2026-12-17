@@ -84,7 +84,7 @@ test('the limit is asked when a queue gets a new length, not every turn; a raise
   assert.equal(runner.plan.limitOf(METAL), 5);
 });
 
-test('two works of one name: only the plan\'s own recipe being ready registers it', async () => {
+test('two works of one name: only the first row, the plan\'s own recipe, registers it', async () => {
   const wood = { type: 'stockpile', item: '목재', method: 'alter', quantity: 3, options: [] };
   const normal = { DisplayName: '목재', Alterable: false, ProducedPerWork: 3, Reason: 'not_enough_ingredient', MissingIngredients: [{ DisplayName: '통나무', Required: 10, Owned: 0 }] };
   const bulk = { DisplayName: '목재', Alterable: true, ProducedPerWork: 50 };
@@ -95,16 +95,52 @@ test('two works of one name: only the plan\'s own recipe being ready registers i
   api.rowsOf = [{ ...normal, Alterable: true, Reason: undefined, MissingIngredients: undefined }, { ...bulk, Alterable: false }];
   assert.equal(await runner.alterable('목재', false), true);
 
-  // the same yield from other materials: told by what is missing
+  // the same yield from other materials: the game takes the first row (measured 12-17), the second being ready is nothing
   const top = { type: 'stockpile', item: '최상급 목재', method: 'alter', quantity: 3, options: [] };
   const plan = await makePlan(api, [top], RECIPES);
-  const mine = Object.entries(plan.recipes['최상급 목재'].inputs)[0];
-  assert.equal(mine[0], '단단한 통나무');
-  const other = { DisplayName: '최상급 목재', Alterable: true, ProducedPerWork: 3 };
-  const short = { DisplayName: '최상급 목재', Alterable: false, ProducedPerWork: 3, Reason: 'not_enough_ingredient',
-    MissingIngredients: [{ DisplayName: mine[0], Required: mine[1], Owned: 0 }] };
-  api.rowsOf = [other, short];
-  assert.equal(await (await start(api, plan, 50)).alterable('최상급 목재', false), false);
+  assert.deepEqual(plan.recipes['최상급 목재'].inputs, { '상급 목재+': 5, '최상급 통나무': 20, '나무 진액': 16 });
+  const lacking = (name, n) => ({ DisplayName: '최상급 목재', Alterable: false, ProducedPerWork: 3, Reason: 'not_enough_ingredient',
+    MissingIngredients: [{ DisplayName: name, Required: n, Owned: 0 }] });
+  const ready = { DisplayName: '최상급 목재', Alterable: true, ProducedPerWork: 3 };
+  const alterable = async (rows, after = false) => { api.rowsOf = rows; return (await start(api, plan, 50)).alterable('최상급 목재', after); };
+  assert.equal(await alterable([lacking('상급 목재+', 5), ready]), false);
+  assert.equal(await alterable([ready, lacking('단단한 통나무', 4)]), true);
+  // the game's first row is not the plan's recipe any more: never registered
+  assert.equal(await alterable([lacking('단단한 통나무', 4), ready], true), false);
+});
+
+test('a work that shares its name: the materials taken are checked, another recipe\'s end the run after one', async () => {
+  const wood = { type: 'stockpile', item: '목재', method: 'alter', quantity: 3000, options: [] };
+  const rows = [{ DisplayName: '목재', Alterable: true, ProducedPerWork: 3 }, { DisplayName: '목재', Alterable: true, ProducedPerWork: 50 }];
+  class Mill extends Game {
+    constructor(takes, alterable) { super({ 통나무: 900 }, { alterable }); this.takes = takes; }
+    async call(command, body) {
+      const result = await super.call(command, body);
+      if (command === 'execute_altering') this.stock.add('통나무', -this.takes);
+      return result;
+    }
+  }
+  const run = async (takes, alterable) => {
+    const api = new Mill(takes, alterable);
+    const stop = new Flag();
+    const runner = await start(api, await makePlan(api, [wood], RECIPES), 1000, { stop });
+    let end = null;
+    const finished = runner.run().catch((error) => { end = error; });
+    for (let i = 0; i < 60 && !end; i += 1) await new Promise((r) => setTimeout(r, 5));
+    stop.set();
+    await finished;
+    return [api.sent.length, end];
+  };
+  let [sent, end] = await run(10, rows);
+  assert.ok(sent >= 2 && !end, `${sent} ${end}`);
+  [sent, end] = await run(150, rows);                // the 대량 가공 was taken
+  assert.equal(sent, 1);
+  assert.ok(end instanceof End && /다른 레시피/.test(end.message) && /통나무 150 \(계획 10\)/.test(end.detail), String(end));
+  [sent, end] = await run(0, rows);                  // another recipe's materials
+  assert.equal(sent, 1);
+  assert.ok(end instanceof End);
+  [sent, end] = await run(0, rows.slice(0, 1));      // the only work of its name: not checked
+  assert.ok(sent >= 2 && !end);
 });
 
 test('대량 가공 in the queue counts as what it makes', async () => {
@@ -121,6 +157,10 @@ test('the catalog: 대량 철괴 is the last recipe and never the default, saved
   assert.equal(goalTree.index(catalog).works.get('철괴') === '철괴', false);
   // a name with two works keeps the normal yield; the bulk one is only known by its name
   for (const [work, per] of Object.entries(catalog.bulk)) assert.ok(catalog.alter[work][1] * 5 < per, work);
+  // works that share a name: the game's first row (execute_altering knows no other)
+  for (const [work, first] of [['은합금괴', '특수강괴'], ['최상급 목재', '상급 목재+'], ['최상급 옷감', '상급 옷감+'], ['최상급 가죽', '상급 가죽+']]) {
+    assert.equal(catalog.alter[work][4][first], 5, work);
+  }
   // amounts of 64 and more (read wrong until 12-17)
   assert.deepEqual(catalog.alter['식물 섬유'][4], { '긴 줄기': 150 });
   assert.equal(catalog.alter['두꺼운 옷감'][4]['상급 양털'], 100);

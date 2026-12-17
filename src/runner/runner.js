@@ -128,6 +128,8 @@ class Flag {
   }
 }
 
+const PLACES = ['inventory', 'character_storage', 'account_storage'];      // get_items' rows counted as stock
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function validateBudget(budget) {
@@ -224,6 +226,7 @@ class Runner {
     this.craftLimits = {};
     this.retries = new Map();     // READS or an item -> refusals that clear by waiting, in a row (retry)
     this.full = new Map();        // facility -> { name, until }: its queue answered queue_full with every work still going (queueFull)
+    this.shared = new Set();      // works whose name the game lists more than once (planRow): checked after each registration
     this.asked = new Map();       // facility -> its queue's length when the game was last asked whether it is full (readLimits)
     this.atColhen = false;
     this.lastProgress = null;
@@ -311,7 +314,7 @@ class Runner {
     const stock = new Counter();
     const usable = new Counter();
     for (const row of await this.rows('get_items')) {
-      if (!['inventory', 'character_storage', 'account_storage'].includes(row.Location)) continue;
+      if (!PLACES.includes(row.Location)) continue;
       const name = row.DisplayName;
       const count = row.Count || 0;
       if (name && Number.isInteger(count) && count > 0) {
@@ -422,14 +425,33 @@ class Runner {
     return !!row && !!(row.Alterable || (afterCollection && ['not_enough_ingredient', 'queue_full'].includes(row.Reason)));
   }
 
-  // two works can share a name (season 3: 대량 가공, or the same product from other materials): the row of the recipe the
-  // plan counts with - its yield, then its materials. The other row being ready is no reason to register.
+  // two works can share a name (season 3: 대량 가공, or the same product from other materials). execute_altering takes the
+  // name only and the game uses the first row (measured 12-17: refused while only the second was possible), so only the
+  // first one counts - and only while it is the recipe the plan counts with.
   planRow(rows, name) {
     const recipe = this.plan.recipes[this.plan.names[name]];
     if (rows.length < 2 || !recipe) return rows[0];
-    const mine = rows.filter((row) => row.ProducedPerWork === recipe.per_work &&
-      (row.MissingIngredients ?? []).every((i) => recipe.inputs[i.DisplayName] === i.Required));
-    return mine.find((row) => row.MissingIngredients?.length) ?? mine[0];
+    this.shared.add(name);
+    const [row] = rows;
+    return row.ProducedPerWork === recipe.per_work &&
+      (row.MissingIngredients ?? []).every((i) => recipe.inputs[i.DisplayName] === i.Required) ? row : undefined;
+  }
+
+  // after a work whose name the game lists more than once was registered (free reads): what it took must be about the
+  // plan's recipe - which row the game uses with both possible was never measured. Far off: the run ends, not a second.
+  async checkTaken(work) {
+    const { inputs } = this.plan.recipes[this.plan.names[work]];
+    const before = this.lastStock;
+    let taken;
+    for (let i = 0; i < 3; i += 1) {
+      if (i && await this.stop.wait(this.poll)) return;
+      const held = new Counter();
+      for (const row of await this.rows('get_items', null, true)) if (Object.hasOwn(inputs, row.DisplayName) && PLACES.includes(row.Location)) held.add(row.DisplayName, row.Count || 0);
+      taken = Object.keys(inputs).map((name) => [name, before.get(name) - held.get(name)]);
+      if (taken.every(([name, n]) => n >= inputs[name] / 2 && n <= inputs[name] * 2)) return;
+    }
+    throw new End(`${work} · 게임이 다른 레시피로 가공해 멈췄습니다.`, null,
+      `줄어든 재료: ${taken.map(([name, n]) => `${name} ${n} (계획 ${inputs[name]})`).join(' · ')}`);
   }
 
   async action(command, body = null, paid = false, dispatched = null) {
@@ -908,6 +930,7 @@ class Runner {
         this.tellCounts();
       }
       if (state.filling !== true && product) state.filling = this.plan.recipes[product].facility;
+      if (action.kind === 'alter' && result.result === 'started' && this.shared.has(action.name)) await this.checkTaken(action.name);
     }
     return undefined;
   }
